@@ -9,6 +9,11 @@ using System.Text;
 using System.Xml.Linq;
 using LibreHardwareMonitor.Hardware;
 using Microsoft.Win32;
+using RAMSPDToolkit.I2CSMBus;
+using RAMSPDToolkit.SPD;
+using RAMSPDToolkit.SPD.Interfaces;
+using RAMSPDToolkit.SPD.Interop.Shared;
+using RAMSPDToolkit.Windows.Driver;
 
 namespace CleanTB;
 
@@ -26,12 +31,16 @@ public sealed class ThermalMonitor : IDisposable
     private readonly object _lock = new();
     private bool _disposed;
 
-    // --- LibreHardwareMonitorLib (Direct MSR / RAM SPD via PawnIO) ---
+    // --- LibreHardwareMonitorLib & RAMSPDToolkit (Direct MSR / DDR3-DDR5 RAM SPD via PawnIO) ---
     private Computer? _lhmComputer;
     private bool _lhmInitAttempted;
+    private bool _lhmCpuEnabled;
     private bool _lhmMemoryEnabled;
     private int? _cachedLhmRamTempC;
     private int _ramSampleCounter;
+    private readonly List<IThermalSensor> _directSpdSensors = new();
+    private bool _directSpdProbed;
+    private bool _ramNoSensorConfirmed;
 
     // Reusable unmanaged buffers to prevent per-second native heap allocations
     private IntPtr _d3dAdaptersPtr = IntPtr.Zero;
@@ -308,10 +317,18 @@ public sealed class ThermalMonitor : IDisposable
             bool isAdmin = IsRunningAsAdministrator();
             bool hasPawnIo = IsPawnIoInstalled();
 
-            // 1. Direct Kernel Sensors via LibreHardwareMonitorLib + PawnIO (only when CPU/RAM temp enabled & Admin + PawnIO active)
+            // 1. Direct Kernel Sensors via LibreHardwareMonitorLib + RAMSPDToolkit + PawnIO
             if ((wantCpu || wantRam) && isAdmin && hasPawnIo)
             {
-                SampleFromLhm(wantCpu, wantRam, out cpuTemp, out ramTemp);
+                bool needLhm = wantCpu || (wantRam && !_ramNoSensorConfirmed);
+                if (needLhm)
+                {
+                    SampleFromLhm(wantCpu, wantRam && !_ramNoSensorConfirmed, out cpuTemp, out ramTemp);
+                }
+                else if (_lhmComputer != null)
+                {
+                    ReleaseLhmEngine();
+                }
             }
             else if (!wantCpu && !wantRam && _lhmComputer != null)
             {
@@ -364,6 +381,18 @@ public sealed class ThermalMonitor : IDisposable
         }
     }
 
+    public void ResetRamSensorProbe()
+    {
+        lock (_lock)
+        {
+            _ramNoSensorConfirmed = false;
+            _directSpdProbed = false;
+            _directSpdSensors.Clear();
+            _ramSampleCounter = 0;
+            _cachedLhmRamTempC = null;
+        }
+    }
+
     private void SampleFromLhm(bool wantCpu, bool wantRam, out int? cpuTemp, out int? ramTemp)
     {
         cpuTemp = null;
@@ -374,10 +403,11 @@ public sealed class ThermalMonitor : IDisposable
             if (!_lhmInitAttempted)
             {
                 _lhmInitAttempted = true;
+                _lhmCpuEnabled = wantCpu;
                 _lhmMemoryEnabled = wantRam;
                 _lhmComputer = new Computer
                 {
-                    IsCpuEnabled = true,
+                    IsCpuEnabled = wantCpu,
                     IsMemoryEnabled = wantRam,
                     IsGpuEnabled = false,
                     IsMotherboardEnabled = false,
@@ -389,10 +419,20 @@ public sealed class ThermalMonitor : IDisposable
                 };
                 _lhmComputer.Open();
             }
-            else if (_lhmComputer != null && wantRam && !_lhmMemoryEnabled)
+            else if (_lhmComputer != null)
             {
-                _lhmMemoryEnabled = true;
-                _lhmComputer.IsMemoryEnabled = true;
+                if (wantCpu && !_lhmCpuEnabled)
+                {
+                    _lhmCpuEnabled = true;
+                    _lhmComputer.IsCpuEnabled = true;
+                }
+                if (wantRam && !_lhmMemoryEnabled)
+                {
+                    _lhmMemoryEnabled = true;
+                    _lhmComputer.IsMemoryEnabled = true;
+                    _directSpdProbed = false;
+                    _ramSampleCounter = 0;
+                }
             }
 
             if (_lhmComputer == null) return;
@@ -406,7 +446,14 @@ public sealed class ThermalMonitor : IDisposable
             float? maxIndividualCore = null;
             float? maxRamTemp = null;
 
-            foreach (var hw in _lhmComputer.Hardware)
+            // Snapshot Hardware list because MemoryGroup.StartRetryTask may append DIMMs asynchronously
+            IHardware[] hardwareSnapshot = new IHardware[_lhmComputer.Hardware.Count];
+            for (int i = 0; i < hardwareSnapshot.Length; i++)
+            {
+                hardwareSnapshot[i] = _lhmComputer.Hardware[i];
+            }
+
+            foreach (var hw in hardwareSnapshot)
             {
                 if (hw.HardwareType == HardwareType.Cpu && wantCpu)
                 {
@@ -452,6 +499,30 @@ public sealed class ThermalMonitor : IDisposable
                 }
             }
 
+            // Direct RAMSPDToolkit SMBus fallback (e.g. Intel I801 / Raptor Lake where UseWMI=true is needed for DDR4/DDR5)
+            if (pollRamThisTick && !maxRamTemp.HasValue)
+            {
+                if (!_directSpdProbed && _ramSampleCounter >= 2)
+                {
+                    _directSpdProbed = true;
+                    TryProbeDirectSpdSensors();
+                }
+
+                foreach (var sensor in _directSpdSensors)
+                {
+                    try
+                    {
+                        if (!sensor.UpdateTemperature()) continue;
+                        float val = sensor.Temperature;
+                        if (val >= 5f && val <= 115f)
+                        {
+                            if (!maxRamTemp.HasValue || val > maxRamTemp.Value) maxRamTemp = val;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
             float? chosenCpu = packageTemp ?? tctlTemp ?? coreMaxTemp ?? maxIndividualCore;
             if (chosenCpu.HasValue)
             {
@@ -461,6 +532,18 @@ public sealed class ThermalMonitor : IDisposable
             if (pollRamThisTick)
             {
                 _cachedLhmRamTempC = maxRamTemp.HasValue ? (int)Math.Round(maxRamTemp.Value) : null;
+
+                // If RAM modules lack a readable thermal sensor (e.g. budget DDR4 or locked SMBus),
+                // release LHM after its retry window when CPU temp is off so idle RAM returns to ~5 MB.
+                if (!maxRamTemp.HasValue && _ramSampleCounter >= 8)
+                {
+                    _ramNoSensorConfirmed = true;
+                    if (!wantCpu)
+                    {
+                        ReleaseLhmEngine();
+                        return;
+                    }
+                }
             }
             if (wantRam)
             {
@@ -471,6 +554,37 @@ public sealed class ThermalMonitor : IDisposable
         {
             // Keep running cleanly without crashing if driver resets or is unloaded
         }
+    }
+
+    private void TryProbeDirectSpdSensors()
+    {
+        _directSpdSensors.Clear();
+        try
+        {
+            if (DriverManager.Driver == null || !DriverManager.Driver.IsOpen)
+                return;
+
+            // LHM's MemoryGroup tries UseWMI = false; try UseWMI = true here to recover I801 / laptop SMBus chips
+            SMBusManager.UseWMI = true;
+            SMBusManager.DetectSMBuses();
+
+            foreach (var smbus in SMBusManager.RegisteredSMBuses)
+            {
+                for (byte addr = SPDConstants.SPD_BEGIN; addr <= SPDConstants.SPD_END; addr++)
+                {
+                    try
+                    {
+                        var detector = new SPDDetector(smbus, addr);
+                        if (detector.Accessor is IThermalSensor ts && ts.HasThermalSensor)
+                        {
+                            _directSpdSensors.Add(ts);
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
     }
 
     private static bool IsStaticThermalMetadataName(string name)
@@ -914,13 +1028,19 @@ public sealed class ThermalMonitor : IDisposable
                     }
                 }
                 else if (wantRam && !isGpuSensor &&
+                                    !sensorName.Contains("CPU", StringComparison.OrdinalIgnoreCase) &&
                                     !label.Contains("GPU", StringComparison.OrdinalIgnoreCase) &&
+                                    !label.Contains("VRAM", StringComparison.OrdinalIgnoreCase) &&
+                                    !label.Contains("Memory Controller", StringComparison.OrdinalIgnoreCase) &&
                                     !IsStaticThermalMetadataName(label) &&
                                     (sensorName.Contains("DIMM", StringComparison.OrdinalIgnoreCase) ||
                                      sensorName.Contains("DDR", StringComparison.OrdinalIgnoreCase) ||
                                      sensorName.Contains("SPD", StringComparison.OrdinalIgnoreCase) ||
+                                     sensorName.Contains("DRAM", StringComparison.OrdinalIgnoreCase) ||
+                                     sensorName.Contains("Memory", StringComparison.OrdinalIgnoreCase) ||
                                      label.Contains("DIMM", StringComparison.OrdinalIgnoreCase) ||
-                                     label.Contains("SPD Hub", StringComparison.OrdinalIgnoreCase)))
+                                     label.Contains("SPD Hub", StringComparison.OrdinalIgnoreCase) ||
+                                     label.Contains("DDR", StringComparison.OrdinalIgnoreCase)))
                 {
                     if (!maxRam.HasValue || val > maxRam.Value) maxRam = val;
                 }
@@ -1217,9 +1337,12 @@ public sealed class ThermalMonitor : IDisposable
             _lhmComputer = null;
         }
         _lhmInitAttempted = false;
+        _lhmCpuEnabled = false;
         _lhmMemoryEnabled = false;
         _cachedLhmRamTempC = null;
         _ramSampleCounter = 0;
+        _directSpdProbed = false;
+        _directSpdSensors.Clear();
     }
 
     public void ShutdownAll()
@@ -1229,6 +1352,7 @@ public sealed class ThermalMonitor : IDisposable
             if (_disposed) return;
 
             ReleaseLhmEngine();
+            _ramNoSensorConfirmed = false;
 
             if (_nvAvailable && _nvUnload != null)
             {

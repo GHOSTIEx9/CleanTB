@@ -312,6 +312,7 @@ public class TrayIconManager : IDisposable
             _config.ShowRamTemp = !_config.ShowRamTemp;
             _config.Save();
             UpdateMenuStates();
+            if (_config.ShowRamTemp) _hardwareMonitor.ResetRamSensorProbe();
             _hardwareMonitor.TriggerRefresh();
             _statsOverlay.CheckVisibilityAndRender();
             await HandleDirectSensorLifecycleChangeAsync(justEnabled: _config.ShowRamTemp);

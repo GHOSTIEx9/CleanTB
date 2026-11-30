@@ -36,7 +36,7 @@ public class AppConfig
     public bool ShowRam { get; set; } = true;
     public bool ShowGpu { get; set; } = true;
     public bool ShowCpuTemp { get; set; } = false;
-    public bool ShowRamTemp { get; set; } = false;
+    public bool ShowRamTemp { get; set; } = true;
     public bool ShowGpuTemp { get; set; } = false;
     public bool UseFahrenheit { get; set; } = false;
     public bool ThermalWarningAccents { get; set; } = true;
