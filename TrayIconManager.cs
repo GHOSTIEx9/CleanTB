@@ -563,18 +563,19 @@ public class TrayIconManager : IDisposable
         {
             _contextMenu.DismissMenu();
             MessageBox.Show(
-                "CleanTB - Ultra-lightweight, bloat-free Windows 11 Taskbar Customizer.\n\n" +
-                "• Memory: ~12 MB - 18 MB active RAM\n" +
-                "• CPU: < 0.1% usage\n" +
-                "• Real-time Download, Upload, CPU, RAM, GPU & Temperature HUD\n" +
-                "• Move HUD to Left (empty space) or Right (tray)\n" +
-                "• No telemetry, no logs, pure native Win32 APIs\n\n" +
+                $"CleanTB v{UpdateManager.CurrentVersion} — Ultra-lightweight, Standalone Windows Taskbar Customizer\n\n" +
+                "• Memory: ~5 MB active RAM (thermal engine stays unloaded until enabled)\n" +
+                "• CPU: < 0.1% usage • Zero telemetry • Pure native Win32 & ExplorerTAP 2026.4\n" +
+                "• Taskbar Styles: Clear, Blur, Acrylic, Tinted Dark/Light, Border Toggle, Multi-Monitor & Fullscreen Auto-Hide\n" +
+                "• Live Hardware HUD: Download/Upload, CPU, RAM, GPU & on-demand Temperatures (°C/°F + Thermal Warning Accents)\n" +
+                "• Wireless Battery HUD: Live Bluetooth & 2.4 GHz USB Dongle stats for Headphones, Mice, Keyboards & Controllers\n" +
+                "• Clean Portable Packaging: Single standalone CleanTB.exe with zero visible .dll files next to the app\n\n" +
                 "Tips:\n" +
-                "• Left-click tray icon to toggle Clear / Default.\n" +
-                "• Double-click the taskbar stats HUD to open Task Manager.\n" +
-                "• Double-click the battery HUD to open Bluetooth Settings.\n" +
-                "• Choose Left or Right side docking independently for Hardware Stats and Battery HUD.\n" +
-                "• Drag either HUD to place it anywhere on screen.",
+                "• Left-click the tray icon to toggle Clear / Normal mode.\n" +
+                "• Tray menu stays open across clicks — click outside or press Enter / Esc to close.\n" +
+                "• Double-click Hardware Stats for Task Manager, or Battery HUD for Bluetooth Settings.\n" +
+                "• Dock Hardware Stats (Left by default) and Battery HUD independently, or drag either anywhere on screen.\n" +
+                "• Enable 'Start with Windows' for UAC-free boot with instant on-demand temperature support.",
                 "About CleanTB",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information
