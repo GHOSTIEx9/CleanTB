@@ -38,9 +38,9 @@ Engineered around native Win32 APIs and `ExplorerTAP.dll`, CleanTB delivers crys
 ### 📊 Real-Time Taskbar Hardware Stats & Temperatures HUD
 - **Live Network Speed**: Real-time download and upload speeds (e.g. `40.1 KB/s`), with optional direction arrows (`▲` / `▼`) or `DN` / `UP` prefixes.
 - **Live System Utilization**: Real-time **CPU %**, **RAM %**, and **GPU 3D %** right on your taskbar.
-- **Compact Inline Temperatures (CPU, GPU & Auto DDR4/DDR5 RAM)**:
-  - Automatically displays live **RAM temperature** whenever a readable DDR3/DDR4/DDR5 module thermal sensor is detected (and automatically unloads sensor polling when absent or toggled off).
-  - Toggle **CPU**, **GPU**, or **RAM** anytime from the tray menu — activates immediately without restarting the app.
+- **Compact Inline Temperatures (CPU, GPU & DDR3/DDR4/DDR5 RAM)**:
+  - Enabled automatically on boot when supported sensors/drivers are available (GPU works natively; CPU & RAM SPD use signed `PawnIO` or external hardware monitor bridges — with automatic driver-startup retries on cold Windows logon).
+  - Toggle **CPU**, **GPU**, or **RAM** anytime from the tray menu — changes persist across reboots and executable updates.
   - Supports native Windows WDDM (`D3DKMT`) / NVIDIA `NVAPI` / AMD `ADL2` for GPU, signed `PawnIO` (`LibreHardwareMonitorLib` + `RAMSPDToolkit-NDD` with Intel `I801`/SMBus fallback) for CPU & RAM SPD, plus automatic zero-config bridges for **HWiNFO64**, **Core Temp**, **AIDA64**, and **LibreHardwareMonitor / OpenHardwareMonitor**.
 - **Smart Thermal Warning Accents**: Color-coded degree readouts highlight **Normal** (ice-cyan), **Warm** (amber), and **Hot** (coral-red) component temperatures with per-component thresholds and **°C / °F** switching.
 - **100% Transparent Canvas & Clock-Matched Typography**: Matches Windows 11 `Segoe UI Variable Small` with a subtle 1px drop shadow and full Per-Monitor DPI scaling (100%–200%+).

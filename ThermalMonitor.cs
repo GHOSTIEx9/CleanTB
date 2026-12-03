@@ -41,6 +41,9 @@ public sealed class ThermalMonitor : IDisposable
     private readonly List<IThermalSensor> _directSpdSensors = new();
     private bool _directSpdProbed;
     private bool _ramNoSensorConfirmed;
+    private bool _cpuSensorFound;
+    private int _lhmRetryCount;
+    private DateTime _lastLhmInitUtc = DateTime.MinValue;
 
     // Reusable unmanaged buffers to prevent per-second native heap allocations
     private IntPtr _d3dAdaptersPtr = IntPtr.Zero;
@@ -137,6 +140,8 @@ public sealed class ThermalMonitor : IDisposable
 
     private bool _nvChecked;
     private bool _nvAvailable;
+    private int _nvRetryCount;
+    private DateTime _nvLastAttemptUtc = DateTime.MinValue;
     private NvApiEnumPhysicalGpusDelegate? _nvEnumGpus;
     private NvApiGpuGetThermalSettingsDelegate? _nvGetThermal;
     private NvApiUnloadDelegate? _nvUnload;
@@ -403,6 +408,7 @@ public sealed class ThermalMonitor : IDisposable
             if (!_lhmInitAttempted)
             {
                 _lhmInitAttempted = true;
+                _lastLhmInitUtc = DateTime.UtcNow;
                 _lhmCpuEnabled = wantCpu;
                 _lhmMemoryEnabled = wantRam;
                 _lhmComputer = new Computer
@@ -526,7 +532,16 @@ public sealed class ThermalMonitor : IDisposable
             float? chosenCpu = packageTemp ?? tctlTemp ?? coreMaxTemp ?? maxIndividualCore;
             if (chosenCpu.HasValue)
             {
+                _cpuSensorFound = true;
                 cpuTemp = (int)Math.Round(chosenCpu.Value);
+            }
+            else if (wantCpu && !_cpuSensorFound && _lhmRetryCount < 4 && (DateTime.UtcNow - _lastLhmInitUtc).TotalSeconds >= 4)
+            {
+                // Cold Windows boot race: PawnIO kernel driver or CPU telemetry may still be starting.
+                // Release and retry cleanly so CPU temperature recovers automatically without menu toggles.
+                _lhmRetryCount++;
+                ReleaseLhmEngine();
+                return;
             }
 
             if (pollRamThisTick)
@@ -728,9 +743,9 @@ public sealed class ThermalMonitor : IDisposable
 
         try
         {
-            if (!_nvChecked)
+            if (!_nvChecked && (DateTime.UtcNow - _nvLastAttemptUtc).TotalSeconds >= 5)
             {
-                _nvChecked = true;
+                _nvLastAttemptUtc = DateTime.UtcNow;
                 if (NativeLibrary.TryLoad("nvapi64.dll", out _))
                 {
                     IntPtr pInit = NvAPI_QueryInterface(0x0150E828);
@@ -750,8 +765,18 @@ public sealed class ThermalMonitor : IDisposable
                                 _nvUnload = Marshal.GetDelegateForFunctionPointer<NvApiUnloadDelegate>(pUnload);
                             }
                             _nvAvailable = true;
+                            _nvChecked = true;
                         }
                     }
+
+                    if (!_nvAvailable && ++_nvRetryCount >= 5)
+                    {
+                        _nvChecked = true;
+                    }
+                }
+                else
+                {
+                    _nvChecked = true;
                 }
             }
 
@@ -1353,12 +1378,15 @@ public sealed class ThermalMonitor : IDisposable
 
             ReleaseLhmEngine();
             _ramNoSensorConfirmed = false;
+            _cpuSensorFound = false;
+            _lhmRetryCount = 0;
 
             if (_nvAvailable && _nvUnload != null)
             {
                 try { _nvUnload(); } catch { }
                 _nvAvailable = false;
                 _nvChecked = false;
+                _nvRetryCount = 0;
                 _nvEnumGpus = null;
                 _nvGetThermal = null;
                 _nvUnload = null;

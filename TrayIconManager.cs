@@ -838,9 +838,73 @@ public class TrayIconManager : IDisposable
 
     private static bool CreateOrUpdateScheduledTask(string exePath)
     {
+        string? xmlPath = null;
         try
         {
+            string exeDir = Path.GetDirectoryName(exePath) ?? AppDomain.CurrentDomain.BaseDirectory;
+            string escapedExe = System.Security.SecurityElement.Escape(exePath) ?? exePath;
+            string escapedDir = System.Security.SecurityElement.Escape(exeDir) ?? exeDir;
+
+            string xml =
+                "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+                "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
+                "  <Triggers>\r\n" +
+                "    <LogonTrigger>\r\n" +
+                "      <Enabled>true</Enabled>\r\n" +
+                "    </LogonTrigger>\r\n" +
+                "  </Triggers>\r\n" +
+                "  <Principals>\r\n" +
+                "    <Principal id=\"Author\">\r\n" +
+                "      <RunLevel>HighestAvailable</RunLevel>\r\n" +
+                "    </Principal>\r\n" +
+                "  </Principals>\r\n" +
+                "  <Settings>\r\n" +
+                "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n" +
+                "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n" +
+                "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n" +
+                "    <AllowHardTerminate>false</AllowHardTerminate>\r\n" +
+                "    <StartWhenAvailable>true</StartWhenAvailable>\r\n" +
+                "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n" +
+                "    <IdleSettings>\r\n" +
+                "      <StopOnIdleEnd>false</StopOnIdleEnd>\r\n" +
+                "      <RestartOnIdle>false</RestartOnIdle>\r\n" +
+                "    </IdleSettings>\r\n" +
+                "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n" +
+                "    <Enabled>true</Enabled>\r\n" +
+                "    <Hidden>false</Hidden>\r\n" +
+                "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n" +
+                "    <WakeToRun>false</WakeToRun>\r\n" +
+                "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n" +
+                "    <Priority>7</Priority>\r\n" +
+                "    <RestartOnFailure>\r\n" +
+                "      <Interval>PT1M</Interval>\r\n" +
+                "      <Count>3</Count>\r\n" +
+                "    </RestartOnFailure>\r\n" +
+                "  </Settings>\r\n" +
+                "  <Actions Context=\"Author\">\r\n" +
+                "    <Exec>\r\n" +
+                $"      <Command>{escapedExe}</Command>\r\n" +
+                $"      <WorkingDirectory>{escapedDir}</WorkingDirectory>\r\n" +
+                "    </Exec>\r\n" +
+                "  </Actions>\r\n" +
+                "</Task>\r\n";
+
+            xmlPath = Path.Combine(Path.GetTempPath(), $"CleanTB_Task_{Environment.ProcessId}.xml");
+            File.WriteAllText(xmlPath, xml, System.Text.Encoding.Unicode);
+
             using var p = Process.Start(new ProcessStartInfo
+            {
+                FileName = "schtasks.exe",
+                Arguments = $"/Create /TN \"CleanTB\" /XML \"{xmlPath}\" /F",
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            p?.WaitForExit(3000);
+            if (p?.ExitCode == 0) return true;
+
+            using var pFallback = Process.Start(new ProcessStartInfo
             {
                 FileName = "schtasks.exe",
                 Arguments = $"/Create /TN \"CleanTB\" /TR \"\\\"{exePath}\\\"\" /SC ONLOGON /RL HIGHEST /F",
@@ -849,12 +913,19 @@ public class TrayIconManager : IDisposable
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             });
-            p?.WaitForExit(3000);
-            return p?.ExitCode == 0;
+            pFallback?.WaitForExit(3000);
+            return pFallback?.ExitCode == 0;
         }
         catch
         {
             return false;
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(xmlPath))
+            {
+                try { File.Delete(xmlPath); } catch { }
+            }
         }
     }
 

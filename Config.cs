@@ -35,9 +35,9 @@ public class AppConfig
     public bool ShowCpu { get; set; } = true;
     public bool ShowRam { get; set; } = true;
     public bool ShowGpu { get; set; } = true;
-    public bool ShowCpuTemp { get; set; } = false;
+    public bool ShowCpuTemp { get; set; } = true;
     public bool ShowRamTemp { get; set; } = true;
-    public bool ShowGpuTemp { get; set; } = false;
+    public bool ShowGpuTemp { get; set; } = true;
     public bool UseFahrenheit { get; set; } = false;
     public bool ThermalWarningAccents { get; set; } = true;
     public bool StatsClickThrough { get; set; } = false;
@@ -83,6 +83,12 @@ public class AppConfig
         "config.json"
     );
 
+    private static readonly string BackupConfigPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "CleanTB",
+        "config.json"
+    );
+
     public static AppConfig Load()
     {
         try
@@ -93,6 +99,16 @@ public class AppConfig
                 var config = JsonSerializer.Deserialize<AppConfig>(json);
                 if (config != null) return config;
             }
+            if (File.Exists(BackupConfigPath))
+            {
+                string json = File.ReadAllText(BackupConfigPath);
+                var config = JsonSerializer.Deserialize<AppConfig>(json);
+                if (config != null)
+                {
+                    config.Save();
+                    return config;
+                }
+            }
         }
         catch { }
         return new AppConfig();
@@ -100,10 +116,21 @@ public class AppConfig
 
     public void Save()
     {
+        string json = string.Empty;
         try
         {
-            string json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+            json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(ConfigPath, json);
+        }
+        catch { }
+
+        try
+        {
+            if (string.IsNullOrEmpty(json))
+                json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+            string? dir = Path.GetDirectoryName(BackupConfigPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(BackupConfigPath, json);
         }
         catch { }
     }
