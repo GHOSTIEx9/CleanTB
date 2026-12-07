@@ -24,7 +24,7 @@ public class AppConfig
 {
     public TaskbarMode Mode { get; set; } = TaskbarMode.Clear;
     public bool HideBorder { get; set; } = true;
-    public bool RunAtStartup { get; set; } = false;
+    public bool RunAtStartup { get; set; } = true;
 
     // Hardware Stats Display Settings
     public bool ShowHardwareStats { get; set; } = true;

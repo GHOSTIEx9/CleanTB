@@ -785,8 +785,7 @@ public class TaskbarStatsOverlay : Form
 
             if (_config.StatsPosition == StatsPosition.Left)
             {
-                int leftOffset = (int)Math.Round((IsWidgetsOnLeft() ? 165f : 16f) * _dpiScale);
-                targetX = trayRect.Left + leftOffset;
+                targetX = TaskbarLayoutHelper.GetLeftDockX(hTray, trayRect.Left, trayRect.Right, Width, _dpiScale, force);
             }
             else
             {
@@ -816,24 +815,6 @@ public class TaskbarStatsOverlay : Form
                 Location = new Point(targetX, targetY);
             }
         }
-    }
-
-    private static bool IsWidgetsOnLeft()
-    {
-        try
-        {
-            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
-            if (key != null)
-            {
-                object? alObj = key.GetValue("TaskbarAl");
-                object? daObj = key.GetValue("TaskbarDa");
-                int taskbarAl = alObj is int al ? al : 1;
-                int taskbarDa = daObj is int da ? da : 0;
-                return taskbarAl == 1 && taskbarDa == 1;
-            }
-        }
-        catch { }
-        return false;
     }
 
     public void SetDockPosition(StatsPosition position)

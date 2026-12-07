@@ -72,7 +72,7 @@ Engineered around native Win32 APIs and `ExplorerTAP.dll`, CleanTB delivers crys
 - **Left-Click Tray Icon**: Instantly toggle between **Clear** (Transparent) and **Normal** Windows mode.
 - **Right-Click Tray Icon**: Access taskbar modes, hardware & temperature toggles (`°C` / `°F`), device filters, placement controls, and updates.
 - **1-Click Auto-Updates**: Checks GitHub Releases and performs seamless in-place executable replacement and restart.
-- **Start with Windows**: Registers an elevated logon task automatically so CleanTB boots cleanly with full sensor and taskbar support without repeated UAC prompts.
+- **Start with Windows**: Automatically enabled on first launch via a battery-safe elevated logon task so CleanTB boots cleanly with full sensor and taskbar support without repeated UAC prompts.
 
 ---
 
@@ -112,7 +112,7 @@ CleanTB is **100% self-contained and portable** — a single `CleanTB.exe` with 
 1. Download **`CleanTB.exe`** directly from the [Releases](https://github.com/GHOSTIEx9/CleanTB/releases) page.
 2. Double-click **`CleanTB.exe`** anywhere and approve the Windows UAC prompt (allows instant CPU/RAM temperature toggling without restarting).
 3. CleanTB launches directly into your system tray!
-   * *Tip: Right-click the tray icon and enable **Start with Windows** so CleanTB launches cleanly on boot without prompting UAC.*
+   * *Tip: **Start with Windows** is enabled by default so CleanTB launches cleanly on boot without prompting UAC (you can toggle it anytime in the tray menu).*
    * *Tip: To monitor CPU or RAM temperatures, enable them under **Taskbar Hardware Stats → Temperatures** (requires the signed [PawnIO](https://github.com/namazso/PawnIO.Setup/releases) driver, or a running background monitor like HWiNFO64 / Core Temp / AIDA64 / LibreHardwareMonitor).*
 
 ---
