@@ -192,7 +192,7 @@ public class TaskbarStatsOverlay : Form
 
     private readonly AppConfig _config;
     private readonly HardwareMonitor _monitor;
-    private readonly ContextMenuStrip _contextMenu;
+    private readonly Action<Point> _onOpenMenu;
     private TaskbarBatteryOverlay? _batteryOverlay;
     private HardwareStats _latestStats;
 
@@ -244,11 +244,11 @@ public class TaskbarStatsOverlay : Form
     private bool _isHiddenByFullscreen;
     private readonly System.Windows.Forms.Timer _fullscreenCheckTimer;
 
-    public TaskbarStatsOverlay(AppConfig config, HardwareMonitor monitor, ContextMenuStrip contextMenu, TaskbarBatteryOverlay? batteryOverlay = null)
+    public TaskbarStatsOverlay(AppConfig config, HardwareMonitor monitor, Action<Point> onOpenMenu, TaskbarBatteryOverlay? batteryOverlay = null)
     {
         _config = config;
         _monitor = monitor;
-        _contextMenu = contextMenu;
+        _onOpenMenu = onOpenMenu;
         _batteryOverlay = batteryOverlay;
 
         FormBorderStyle = FormBorderStyle.None;
@@ -338,7 +338,7 @@ public class TaskbarStatsOverlay : Form
         {
             if (e.Button == MouseButtons.Right)
             {
-                _contextMenu.Show(Cursor.Position);
+                _onOpenMenu(Cursor.Position);
             }
         };
     }
@@ -397,7 +397,9 @@ public class TaskbarStatsOverlay : Form
 
         _fontLineHeight = _fontRegular.GetHeight(gMeasure);
 
-        _speedBoxW = Math.Max(gMeasure.MeasureString("999.9 MB/s", _fontRegular, PointF.Empty, _sf).Width + 2f * _dpiScale, 58f * _dpiScale);
+        float wBps = gMeasure.MeasureString("999.9 MB/s", _fontRegular, PointF.Empty, _sf).Width;
+        float wBits = gMeasure.MeasureString("999.9 Mbps", _fontRegular, PointF.Empty, _sf).Width;
+        _speedBoxW = Math.Max(Math.Max(wBps, wBits) + 2f * _dpiScale, 60f * _dpiScale);
         _percentBoxW = Math.Max(gMeasure.MeasureString("100%", _fontRegular, PointF.Empty, _sf).Width + 2f * _dpiScale, 28f * _dpiScale);
         string sampleTemp = _config.UseFahrenheit ? "199°" : "99°";
         _tempBoxW = Math.Max(gMeasure.MeasureString(sampleTemp, _fontRegular, PointF.Empty, _sf).Width + 1f * _dpiScale, (_config.UseFahrenheit ? 25f : 19f) * _dpiScale);
@@ -847,8 +849,8 @@ public class TaskbarStatsOverlay : Form
         try
         {
             // Formatted metric strings
-            string uploadStr = HardwareMonitor.FormatSpeed(_latestStats.UploadSpeedBps);
-            string downloadStr = HardwareMonitor.FormatSpeed(_latestStats.DownloadSpeedBps);
+            string uploadStr = HardwareMonitor.FormatSpeed(_latestStats.UploadSpeedBps, _config.UseBitsPerSecond);
+            string downloadStr = HardwareMonitor.FormatSpeed(_latestStats.DownloadSpeedBps, _config.UseBitsPerSecond);
 
             int h = Height;
 

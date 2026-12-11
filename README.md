@@ -36,8 +36,8 @@ Engineered around native Win32 APIs and `ExplorerTAP.dll`, CleanTB delivers crys
 ---
 
 ### 📊 Real-Time Taskbar Hardware Stats & Temperatures HUD
-- **Live Network Speed**: Real-time download and upload speeds (e.g. `40.1 KB/s`), with optional direction arrows (`▲` / `▼`) or `DN` / `UP` prefixes.
-- **Live System Utilization**: Real-time **CPU %**, **RAM %**, and **GPU 3D %** right on your taskbar.
+- **Live Network Speed (Task Manager Synced)**: Real-time download and upload speeds via native Win32 `GetIfTable2` hardware NIC filtering (excluding virtual/loopback/tunnel duplicates), formatted in **Kbps / Mbps** to match Task Manager — with a 1-click **`bps` / `B/s`** switcher (`KB/s` / `MB/s`). Optional direction arrows (`▲` / `▼`) or `DN` / `UP` prefixes.
+- **Task Manager-Matched Utilization**: Uses native PDH **`% Processor Utility`** for **CPU %**, rounded physical memory load for **RAM %**, and all-engine per-GPU max aggregation for **GPU %** (covering 3D, Copy, Video Decode/Encode, and Compute).
 - **Compact Inline Temperatures (CPU, GPU & DDR3/DDR4/DDR5 RAM)**:
   - Enabled automatically on boot when supported sensors/drivers are available (GPU works natively; CPU & RAM SPD use signed `PawnIO` or external hardware monitor bridges — with automatic driver-startup retries on cold Windows logon).
   - Toggle **CPU**, **GPU**, or **RAM** anytime from the tray menu — changes persist across reboots and executable updates.
@@ -54,7 +54,7 @@ Engineered around native Win32 APIs and `ExplorerTAP.dll`, CleanTB delivers crys
   - 🖱 **Wireless Mice**: Bluetooth + Logitech Lightspeed/Unifying/Bolt (HID++), Razer HyperSpeed, ASUS ROG/TUF & OMNI Receiver, SteelSeries Rival 3/Aerox/Prime, Redragon (CompX), Pulsar, VXE, ATK, Lamzu, MCHOSE, Glorious, Dareu, Rapoo, Keychron 8K, Endgame Gear, Finalmouse, VAXEE, Attack Shark (Beken), WLMouse, AJAZZ
   - ⌨ **Wireless Keyboards**: Bluetooth + Logitech Unifying/Bolt, ASUS ROG OMNI (Azoth/Falchion/Scope II), AULA, CompX 2.4 GHz, MCHOSE, Rapoo & HID Battery `0x85`
   - 🎮 **Wireless Game Controllers**: Xbox XInput/Bluetooth, Sony DualSense / DualSense Edge / DualShock 4 (+ `CUH-ZWA1` dongle), GameSir (`0xFF7A` & XInput), FlyDigi, BEITONG, Nintendo Switch Pro / Joy-Con, 8BitDo
-- **Sticky Tray Menu**: Click toggles stay open cleanly across multiple adjustments and dismiss when clicking anywhere else or pressing **Enter** / **Esc**.
+- **Modern Sticky Quick-Settings Flyout**: Pure Win32 + DWM Acrylic + GDI+ Windows 11 flyout with automatic Dark/Light theme & Windows accent color, draggable anywhere on screen, sticky toggles, and **Enter** / **Esc** / outside-click dismiss.
 - **Real-Time Auto-Refresh**: Uses Windows `WM_DEVICECHANGE` and non-blocking overlapped native Win32 HID polling to detect connections and disconnections cleanly.
 - **Perfect Icon Alignment & Filters**: Custom-calibrated Segoe Fluent Icons with per-category tray toggles.
 - **Interactive**: Double-click the battery HUD to open Windows Bluetooth settings (`ms-settings:bluetooth`).
@@ -68,10 +68,10 @@ Engineered around native Win32 APIs and `ExplorerTAP.dll`, CleanTB delivers crys
 ---
 
 ### ⚡ Quick & Simple Controls
-- **Black & White CleanTB Logo**: Embedded directly inside the standalone `.exe` for crisp display in both the system tray and tray menu header.
+- **Black & White CleanTB Logo**: Embedded directly inside the standalone `.exe` for crisp display in both the system tray and flyout header.
 - **Left-Click Tray Icon**: Instantly toggle between **Clear** (Transparent) and **Normal** Windows mode.
-- **Right-Click Tray Icon**: Access taskbar modes, hardware & temperature toggles (`°C` / `°F`), device filters, placement controls, and updates.
-- **1-Click Auto-Updates**: Checks GitHub Releases and performs seamless in-place executable replacement and restart.
+- **Right-Click Tray Icon or HUD**: Opens the draggable Windows 11 Quick-Settings flyout with taskbar modes, live stats & speed units (`bps` / `B/s`), temperatures (`°C` / `°F`), device filters, placement controls, **`Auto Update`** toggle, and **`Updates`** check.
+- **1-Click Updates & Auto-Update Toggle**: Checks GitHub Releases and performs seamless in-place executable replacement and restart, with a dedicated **Auto Update** pill beside **Updates**.
 - **Start with Windows**: Automatically enabled on first launch via a battery-safe elevated logon task so CleanTB boots cleanly with full sensor and taskbar support without repeated UAC prompts.
 
 ---
@@ -95,13 +95,12 @@ CleanTB keeps resource usage ultra-low by keeping heavy sensor engines completel
 CleanTB runs quietly in your **System Tray** (near the clock):
 
 - **Left-Click the Tray Icon**: Toggles between Clear (Transparent) and Normal mode.
-- **Right-Click the Tray Icon**:
-  - Change style: **Clear**, **Blur**, **Acrylic**, **Tinted Dark**, **Tinted Light**, **Normal**
-  - Adjust **Hardware Stats**: Toggle Download, Upload, CPU, RAM, GPU, **Temperatures (`CPU`, `RAM`, `GPU`, Warning Accents, `°C`/`°F`)**, or dock Left/Right
-  - Adjust **Device Batteries**: Toggle Headphones, Mouse, Keyboard, Controller, or dock Left/Right
-  - Toggle **Hide Top Border Line**
-  - Toggle **Start with Windows**
-  - **Exit CleanTB**: Safely restores standard Windows taskbar appearance and closes cleanly
+- **Right-Click the Tray Icon (or either HUD)**: Opens the draggable Windows 11-style CleanTB flyout:
+  - Change style: **Clear**, **Blur**, **Acrylic**, **Dark Tint**, **Light Tint**, **Default**
+  - Adjust **Hardware Stats**: Toggle **DL Speed**, **UL Speed**, **Arrows**, **`bps` / `B/s`**, **CPU %**, **RAM %**, **GPU %**, **Temperatures (`CPU`, `RAM`, `GPU`, Colors, `°C`/`°F`)**, or dock **L / R**
+  - Adjust **Device Batteries**: Toggle **Headset**, **Mouse**, **Keyboard**, **Controller**, **Other**, **Demo**, or dock **L / R**
+  - Toggle **Hide Top Border Line**, **Start with Windows**, and **Auto Update**
+  - **Exit**: Safely restores standard Windows taskbar appearance and closes cleanly
 
 ---
 

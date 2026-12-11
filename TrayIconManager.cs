@@ -16,7 +16,7 @@ namespace CleanTB;
 public class TrayIconManager : IDisposable
 {
     private readonly NotifyIcon _notifyIcon;
-    private readonly StickyContextMenuStrip _contextMenu;
+    private readonly FluentFlyoutForm _flyout;
     private readonly TaskbarController _controller;
     private readonly AppConfig _config;
     private readonly TaskbarMessageListener _listener;
@@ -25,53 +25,7 @@ public class TrayIconManager : IDisposable
     private readonly TaskbarStatsOverlay _statsOverlay;
     private readonly TaskbarBatteryOverlay _batteryOverlay;
 
-    // Menu items - Appearance
-    private ToolStripMenuItem _itemHeader = null!;
-    private ToolStripMenuItem _itemClear = null!;
-    private ToolStripMenuItem _itemBlur = null!;
-    private ToolStripMenuItem _itemAcrylic = null!;
-    private ToolStripMenuItem _itemTintDark = null!;
-    private ToolStripMenuItem _itemTintLight = null!;
-    private ToolStripMenuItem _itemNormal = null!;
-    private ToolStripMenuItem _itemHideBorder = null!;
-    private ToolStripMenuItem _itemStartup = null!;
-
-    // Menu items - Hardware Stats
-    private ToolStripMenuItem _menuHardwareStats = null!;
-    private ToolStripMenuItem _itemStatsEnable = null!;
-    private ToolStripMenuItem _itemStatsPosLeft = null!;
-    private ToolStripMenuItem _itemStatsPosRight = null!;
-    private ToolStripMenuItem _itemStatsDownload = null!;
-    private ToolStripMenuItem _itemStatsUpload = null!;
-    private ToolStripMenuItem _itemStatsNetArrows = null!;
-    private ToolStripMenuItem _itemStatsCpu = null!;
-    private ToolStripMenuItem _itemStatsRam = null!;
-    private ToolStripMenuItem _itemStatsGpu = null!;
-    private ToolStripMenuItem _menuStatsTemps = null!;
-    private ToolStripMenuItem _itemTempCpu = null!;
-    private ToolStripMenuItem _itemTempRam = null!;
-    private ToolStripMenuItem _itemTempGpu = null!;
-    private ToolStripMenuItem _itemTempAccents = null!;
-    private ToolStripMenuItem _itemTempCelsius = null!;
-    private ToolStripMenuItem _itemTempFahrenheit = null!;
-    private ToolStripMenuItem _itemTempStatus = null!;
     private bool _cachedScheduledTaskEnabled;
-
-    // Menu items - Peripheral Battery Stats
-    private ToolStripMenuItem _menuBatteryStats = null!;
-    private ToolStripMenuItem _itemBatteryEnable = null!;
-    private ToolStripMenuItem _itemBatteryPosLeft = null!;
-    private ToolStripMenuItem _itemBatteryPosRight = null!;
-    private ToolStripMenuItem _itemBatteryHeadphones = null!;
-    private ToolStripMenuItem _itemBatteryMouse = null!;
-    private ToolStripMenuItem _itemBatteryKeyboard = null!;
-    private ToolStripMenuItem _itemBatteryController = null!;
-    private ToolStripMenuItem _itemBatteryOther = null!;
-    private ToolStripMenuItem _itemBatteryPreview = null!;
-
-    // Menu items - Updates
-    private ToolStripMenuItem _itemCheckUpdates = null!;
-    private ToolStripMenuItem _itemAutoUpdate = null!;
     private System.Windows.Forms.Timer? _autoUpdateTimer;
     private System.Windows.Forms.Timer? _tapRetryTimer;
     private int _tapRetryAttempts;
@@ -81,17 +35,20 @@ public class TrayIconManager : IDisposable
         _controller = controller;
         _config = config;
 
-        _contextMenu = new StickyContextMenuStrip();
+        _hardwareMonitor = new HardwareMonitor(_config);
+        _batteryMonitor = new PeripheralBatteryMonitor(_config);
 
-        BuildMenu();
-        _contextMenu.AttachStickySubmenus(_contextMenu.Items);
-        _contextMenu.Opening += (s, e) => UpdateMenuStates();
+        Action<Point> openFlyoutAt = pt => _flyout?.ShowNearPoint(pt);
+        _batteryOverlay = new TaskbarBatteryOverlay(_config, _batteryMonitor, openFlyoutAt);
+        _statsOverlay = new TaskbarStatsOverlay(_config, _hardwareMonitor, openFlyoutAt, _batteryOverlay);
+        _batteryOverlay.SetStatsOverlay(_statsOverlay);
+
+        _flyout = new FluentFlyoutForm(_config, BuildFlyoutCallbacks());
 
         _notifyIcon = new NotifyIcon
         {
             Icon = CreateCleanIcon(),
-            Text = "CleanTB - Pure Taskbar Customizer",
-            ContextMenuStrip = _contextMenu,
+            Text = $"CleanTB: {_config.Mode}",
             Visible = true
         };
 
@@ -99,18 +56,18 @@ public class TrayIconManager : IDisposable
         {
             if (e.Button == MouseButtons.Left)
             {
-                // Toggle between Clear and Normal on left click
                 var nextMode = (_config.Mode == TaskbarMode.Clear) ? TaskbarMode.Normal : TaskbarMode.Clear;
                 SetMode(nextMode);
             }
         };
 
-        // Hardware Monitor, Peripheral Battery Monitor & Taskbar Overlays
-        _hardwareMonitor = new HardwareMonitor(_config);
-        _batteryMonitor = new PeripheralBatteryMonitor(_config);
-        _batteryOverlay = new TaskbarBatteryOverlay(_config, _batteryMonitor, _contextMenu);
-        _statsOverlay = new TaskbarStatsOverlay(_config, _hardwareMonitor, _contextMenu, _batteryOverlay);
-        _batteryOverlay.SetStatsOverlay(_statsOverlay);
+        _notifyIcon.MouseUp += (s, e) =>
+        {
+            if (e.Button == MouseButtons.Right)
+            {
+                _flyout.ToggleNearTray();
+            }
+        };
 
         if (_config.ShowBatteryStats)
         {
@@ -142,7 +99,7 @@ public class TrayIconManager : IDisposable
         {
             SetStartupRegistry(true);
         }
-        UpdateMenuStates();
+        UpdateTrayTooltip();
         _controller.ApplyAppearance(_config.Mode, _config.HideBorder);
         ReassertOverlaysOnTop();
 
@@ -185,373 +142,201 @@ public class TrayIconManager : IDisposable
         }
     }
 
-    private void BuildMenu()
+    private FlyoutCallbacks BuildFlyoutCallbacks()
     {
-        _itemHeader = new ToolStripMenuItem("CleanTB v1.0 (Active)")
-        {
-            Enabled = false,
-            Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold),
-            Image = CreateMenuHeaderLogo()
-        };
-        _contextMenu.Items.Add(_itemHeader);
-        _contextMenu.Items.Add(new ToolStripSeparator());
-
-        _itemClear = new ToolStripMenuItem("Clear (100% Transparent)", null, (s, e) => SetMode(TaskbarMode.Clear));
-        _itemBlur = new ToolStripMenuItem("Blur (Fluent Glass)", null, (s, e) => SetMode(TaskbarMode.Blur));
-        _itemAcrylic = new ToolStripMenuItem("Acrylic", null, (s, e) => SetMode(TaskbarMode.Acrylic));
-        _itemTintDark = new ToolStripMenuItem("Tinted Dark (40%)", null, (s, e) => SetMode(TaskbarMode.TintedDark));
-        _itemTintLight = new ToolStripMenuItem("Tinted Light (40%)", null, (s, e) => SetMode(TaskbarMode.TintedLight));
-        _itemNormal = new ToolStripMenuItem("Normal (Windows Default)", null, (s, e) => SetMode(TaskbarMode.Normal));
-
-        _contextMenu.Items.AddRange(new ToolStripItem[]
-        {
-            _itemClear,
-            _itemBlur,
-            _itemAcrylic,
-            _itemTintDark,
-            _itemTintLight,
-            _itemNormal
-        });
-
-        _contextMenu.Items.Add(new ToolStripSeparator());
-
-        // --- Hardware Stats Submenu ---
-        _menuHardwareStats = new ToolStripMenuItem("Taskbar Hardware Stats (CPU/RAM/NET)");
-
-        _itemStatsEnable = new ToolStripMenuItem("Show on Taskbar", null, (s, e) =>
-        {
-            _config.ShowHardwareStats = !_config.ShowHardwareStats;
-            _config.Save();
-            UpdateMenuStates();
-            if (_config.ShowHardwareStats)
+        return new FlyoutCallbacks(
+            SetMode: SetMode,
+            ToggleHideBorder: () =>
             {
-                _statsOverlay.Show();
+                _config.HideBorder = !_config.HideBorder;
+                _config.Save();
+                _controller.ApplyAppearance(_config.Mode, _config.HideBorder);
+                ReassertOverlaysOnTop();
+            },
+            ToggleHardwareStats: () =>
+            {
+                _config.ShowHardwareStats = !_config.ShowHardwareStats;
+                _config.Save();
+                if (_config.ShowHardwareStats)
+                {
+                    _statsOverlay.Show();
+                    _statsOverlay.CheckVisibilityAndRender();
+                }
+                else
+                {
+                    _statsOverlay.Hide();
+                }
+            },
+            SetStatsDock: side => _statsOverlay.SetDockPosition(side),
+            ToggleDownloadSpeed: () =>
+            {
+                _config.ShowDownloadSpeed = !_config.ShowDownloadSpeed;
+                _config.Save();
                 _statsOverlay.CheckVisibilityAndRender();
-            }
-            else
+            },
+            ToggleUploadSpeed: () =>
             {
+                _config.ShowUploadSpeed = !_config.ShowUploadSpeed;
+                _config.Save();
+                _statsOverlay.CheckVisibilityAndRender();
+            },
+            ToggleNetArrows: () =>
+            {
+                _config.ShowNetArrows = !_config.ShowNetArrows;
+                _config.Save();
+                _statsOverlay.CheckVisibilityAndRender();
+            },
+            SetUseBitsPerSecond: useBps =>
+            {
+                if (_config.UseBitsPerSecond != useBps)
+                {
+                    _config.UseBitsPerSecond = useBps;
+                    _config.Save();
+                    _statsOverlay.CheckVisibilityAndRender();
+                }
+            },
+            ToggleCpu: () =>
+            {
+                _config.ShowCpu = !_config.ShowCpu;
+                _config.Save();
+                _statsOverlay.CheckVisibilityAndRender();
+            },
+            ToggleRam: () =>
+            {
+                _config.ShowRam = !_config.ShowRam;
+                _config.Save();
+                _statsOverlay.CheckVisibilityAndRender();
+            },
+            ToggleGpu: () =>
+            {
+                _config.ShowGpu = !_config.ShowGpu;
+                _config.Save();
+                _hardwareMonitor.TriggerRefresh();
+                _statsOverlay.CheckVisibilityAndRender();
+            },
+            ToggleCpuTemp: () =>
+            {
+                _config.ShowCpuTemp = !_config.ShowCpuTemp;
+                _config.Save();
+                _hardwareMonitor.TriggerRefresh();
+                _statsOverlay.CheckVisibilityAndRender();
+                _ = HandleDirectSensorLifecycleChangeAsync(justEnabled: _config.ShowCpuTemp);
+            },
+            ToggleRamTemp: () =>
+            {
+                _config.ShowRamTemp = !_config.ShowRamTemp;
+                _config.Save();
+                if (_config.ShowRamTemp) _hardwareMonitor.ResetRamSensorProbe();
+                _hardwareMonitor.TriggerRefresh();
+                _statsOverlay.CheckVisibilityAndRender();
+                _ = HandleDirectSensorLifecycleChangeAsync(justEnabled: _config.ShowRamTemp);
+            },
+            ToggleGpuTemp: () =>
+            {
+                _config.ShowGpuTemp = !_config.ShowGpuTemp;
+                _config.Save();
+                _hardwareMonitor.TriggerRefresh();
+                _statsOverlay.CheckVisibilityAndRender();
+            },
+            ToggleThermalAccents: () =>
+            {
+                _config.ThermalWarningAccents = !_config.ThermalWarningAccents;
+                _config.Save();
+                _statsOverlay.CheckVisibilityAndRender();
+            },
+            SetUseFahrenheit: useF =>
+            {
+                if (_config.UseFahrenheit != useF)
+                {
+                    _config.UseFahrenheit = useF;
+                    _config.Save();
+                    _statsOverlay.RefreshLayoutMetrics();
+                }
+            },
+            GetThermalStatus: () => _hardwareMonitor.ThermalStatus,
+            OnTempStatusClick: () => { _ = HandleTempStatusClickAsync(); },
+            ToggleBatteryStats: () =>
+            {
+                _config.ShowBatteryStats = !_config.ShowBatteryStats;
+                _config.Save();
+                _batteryOverlay.CheckVisibilityAndRender();
+                _statsOverlay.UpdateDockPosition(force: true);
+                _statsOverlay.CheckVisibilityAndRender();
+            },
+            SetBatteryDock: side => _batteryOverlay.SetDockPosition(side),
+            ToggleBatteryHeadphones: () =>
+            {
+                _config.ShowBatteryHeadphones = !_config.ShowBatteryHeadphones;
+                _config.Save();
+                _batteryOverlay.CheckVisibilityAndRender();
+            },
+            ToggleBatteryMouse: () =>
+            {
+                _config.ShowBatteryMouse = !_config.ShowBatteryMouse;
+                _config.Save();
+                _batteryOverlay.CheckVisibilityAndRender();
+            },
+            ToggleBatteryKeyboard: () =>
+            {
+                _config.ShowBatteryKeyboard = !_config.ShowBatteryKeyboard;
+                _config.Save();
+                _batteryOverlay.CheckVisibilityAndRender();
+            },
+            ToggleBatteryController: () =>
+            {
+                _config.ShowBatteryController = !_config.ShowBatteryController;
+                _config.Save();
+                _batteryOverlay.CheckVisibilityAndRender();
+            },
+            ToggleBatteryOther: () =>
+            {
+                _config.ShowBatteryOther = !_config.ShowBatteryOther;
+                _config.Save();
+                _batteryOverlay.CheckVisibilityAndRender();
+            },
+            ToggleBatteryPreview: () =>
+            {
+                _config.BatteryPreviewMode = !_config.BatteryPreviewMode;
+                _config.Save();
+                _batteryOverlay.CheckVisibilityAndRender();
+            },
+            IsStartupEnabled: IsStartupEnabled,
+            ToggleStartup: () =>
+            {
+                bool nextState = !IsStartupEnabled();
+                _config.RunAtStartup = nextState;
+                SetStartupRegistry(nextState);
+                _config.Save();
+            },
+            ToggleAutoUpdate: () =>
+            {
+                _config.AutoCheckUpdates = !_config.AutoCheckUpdates;
+                _config.Save();
+            },
+            OnCheckUpdates: () => { _ = UpdateManager.CheckForUpdatesAsync(_config, isManualCheck: true); },
+            OnExitRequested: () =>
+            {
+                _controller.RestoreDefault();
                 _statsOverlay.Hide();
+                _batteryOverlay.Hide();
+                Application.Exit();
             }
-        });
-
-        // Dock Position Items
-        _itemStatsPosLeft = new ToolStripMenuItem("Dock to Left Side (Empty Taskbar)", null, (s, e) =>
-        {
-            _statsOverlay.SetDockPosition(StatsPosition.Left);
-            UpdateMenuStates();
-        });
-        _itemStatsPosRight = new ToolStripMenuItem("Dock to Right Side (System Tray)", null, (s, e) =>
-        {
-            _statsOverlay.SetDockPosition(StatsPosition.Right);
-            UpdateMenuStates();
-        });
-
-        _itemStatsDownload = new ToolStripMenuItem("Show Download Speed", null, (s, e) =>
-        {
-            _config.ShowDownloadSpeed = !_config.ShowDownloadSpeed;
-            _config.Save();
-            UpdateMenuStates();
-            _statsOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemStatsUpload = new ToolStripMenuItem("Show Upload Speed", null, (s, e) =>
-        {
-            _config.ShowUploadSpeed = !_config.ShowUploadSpeed;
-            _config.Save();
-            UpdateMenuStates();
-            _statsOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemStatsNetArrows = new ToolStripMenuItem("Show Direction Arrows (▲ / ▼)", null, (s, e) =>
-        {
-            _config.ShowNetArrows = !_config.ShowNetArrows;
-            _config.Save();
-            UpdateMenuStates();
-            _statsOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemStatsCpu = new ToolStripMenuItem("Show CPU Usage", null, (s, e) =>
-        {
-            _config.ShowCpu = !_config.ShowCpu;
-            _config.Save();
-            UpdateMenuStates();
-            _statsOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemStatsRam = new ToolStripMenuItem("Show RAM Usage", null, (s, e) =>
-        {
-            _config.ShowRam = !_config.ShowRam;
-            _config.Save();
-            UpdateMenuStates();
-            _statsOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemStatsGpu = new ToolStripMenuItem("Show GPU Usage", null, (s, e) =>
-        {
-            _config.ShowGpu = !_config.ShowGpu;
-            _config.Save();
-            UpdateMenuStates();
-            _hardwareMonitor.TriggerRefresh();
-            _statsOverlay.CheckVisibilityAndRender();
-        });
-
-        // --- Temperatures Submenu ---
-        _menuStatsTemps = new ToolStripMenuItem("Temperatures (CPU / RAM / GPU)");
-
-        _itemTempCpu = new ToolStripMenuItem("Show CPU Temperature", null, async (s, e) =>
-        {
-            _config.ShowCpuTemp = !_config.ShowCpuTemp;
-            _config.Save();
-            UpdateMenuStates();
-            _hardwareMonitor.TriggerRefresh();
-            _statsOverlay.CheckVisibilityAndRender();
-            await HandleDirectSensorLifecycleChangeAsync(justEnabled: _config.ShowCpuTemp);
-        });
-
-        _itemTempRam = new ToolStripMenuItem("Show RAM Temperature (When Available)", null, async (s, e) =>
-        {
-            _config.ShowRamTemp = !_config.ShowRamTemp;
-            _config.Save();
-            UpdateMenuStates();
-            if (_config.ShowRamTemp) _hardwareMonitor.ResetRamSensorProbe();
-            _hardwareMonitor.TriggerRefresh();
-            _statsOverlay.CheckVisibilityAndRender();
-            await HandleDirectSensorLifecycleChangeAsync(justEnabled: _config.ShowRamTemp);
-        });
-
-        _itemTempGpu = new ToolStripMenuItem("Show GPU Temperature", null, (s, e) =>
-        {
-            _config.ShowGpuTemp = !_config.ShowGpuTemp;
-            _config.Save();
-            UpdateMenuStates();
-            _hardwareMonitor.TriggerRefresh();
-            _statsOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemTempAccents = new ToolStripMenuItem("Smart Thermal Warning Accents", null, (s, e) =>
-        {
-            _config.ThermalWarningAccents = !_config.ThermalWarningAccents;
-            _config.Save();
-            UpdateMenuStates();
-            _statsOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemTempCelsius = new ToolStripMenuItem("Unit: Celsius (°C)", null, (s, e) =>
-        {
-            if (_config.UseFahrenheit)
-            {
-                _config.UseFahrenheit = false;
-                _config.Save();
-                UpdateMenuStates();
-                _statsOverlay.RefreshLayoutMetrics();
-            }
-        });
-
-        _itemTempFahrenheit = new ToolStripMenuItem("Unit: Fahrenheit (°F)", null, (s, e) =>
-        {
-            if (!_config.UseFahrenheit)
-            {
-                _config.UseFahrenheit = true;
-                _config.Save();
-                UpdateMenuStates();
-                _statsOverlay.RefreshLayoutMetrics();
-            }
-        });
-
-        _itemTempStatus = new ToolStripMenuItem("Unlock CPU & RAM Temps...", null, async (s, e) =>
-        {
-            _contextMenu.DismissMenu();
-            await HandleTempStatusClickAsync();
-        });
-        _contextMenu.RegisterCloseOnClickItem(_itemTempStatus);
-
-        _menuStatsTemps.DropDownItems.AddRange(new ToolStripItem[]
-        {
-            _itemTempCpu,
-            _itemTempRam,
-            _itemTempGpu,
-            new ToolStripSeparator(),
-            _itemTempAccents,
-            _itemTempCelsius,
-            _itemTempFahrenheit,
-            new ToolStripSeparator(),
-            _itemTempStatus
-        });
-
-        _menuHardwareStats.DropDownItems.AddRange(new ToolStripItem[]
-        {
-            _itemStatsEnable,
-            new ToolStripSeparator(),
-            _itemStatsPosLeft,
-            _itemStatsPosRight,
-            new ToolStripSeparator(),
-            _itemStatsDownload,
-            _itemStatsUpload,
-            _itemStatsNetArrows,
-            new ToolStripSeparator(),
-            _itemStatsCpu,
-            _itemStatsRam,
-            _itemStatsGpu,
-            _menuStatsTemps
-        });
-
-        _contextMenu.Items.Add(_menuHardwareStats);
-
-        // --- Wireless Device Battery HUD Menu ---
-        _menuBatteryStats = new ToolStripMenuItem("Wireless Device Batteries");
-
-        _itemBatteryEnable = new ToolStripMenuItem("Show Device Batteries on Taskbar", null, (s, e) =>
-        {
-            _config.ShowBatteryStats = !_config.ShowBatteryStats;
-            _config.Save();
-            UpdateMenuStates();
-            _batteryOverlay.CheckVisibilityAndRender();
-            _statsOverlay.UpdateDockPosition(force: true);
-            _statsOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemBatteryPosLeft = new ToolStripMenuItem("Dock to Left Side (Empty Taskbar)", null, (s, e) =>
-        {
-            _batteryOverlay.SetDockPosition(StatsPosition.Left);
-            UpdateMenuStates();
-        });
-
-        _itemBatteryPosRight = new ToolStripMenuItem("Dock to Right Side (System Tray)", null, (s, e) =>
-        {
-            _batteryOverlay.SetDockPosition(StatsPosition.Right);
-            UpdateMenuStates();
-        });
-
-        _itemBatteryHeadphones = new ToolStripMenuItem("Headphones & Earbuds", null, (s, e) =>
-        {
-            _config.ShowBatteryHeadphones = !_config.ShowBatteryHeadphones;
-            _config.Save();
-            UpdateMenuStates();
-            _batteryOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemBatteryMouse = new ToolStripMenuItem("Wireless Mouse", null, (s, e) =>
-        {
-            _config.ShowBatteryMouse = !_config.ShowBatteryMouse;
-            _config.Save();
-            UpdateMenuStates();
-            _batteryOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemBatteryKeyboard = new ToolStripMenuItem("Wireless Keyboard", null, (s, e) =>
-        {
-            _config.ShowBatteryKeyboard = !_config.ShowBatteryKeyboard;
-            _config.Save();
-            UpdateMenuStates();
-            _batteryOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemBatteryController = new ToolStripMenuItem("Wireless Game Controller", null, (s, e) =>
-        {
-            _config.ShowBatteryController = !_config.ShowBatteryController;
-            _config.Save();
-            UpdateMenuStates();
-            _batteryOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemBatteryOther = new ToolStripMenuItem("Other Wireless Devices", null, (s, e) =>
-        {
-            _config.ShowBatteryOther = !_config.ShowBatteryOther;
-            _config.Save();
-            UpdateMenuStates();
-            _batteryOverlay.CheckVisibilityAndRender();
-        });
-
-        _itemBatteryPreview = new ToolStripMenuItem("Preview / Demo Devices", null, (s, e) =>
-        {
-            _config.BatteryPreviewMode = !_config.BatteryPreviewMode;
-            _config.Save();
-            UpdateMenuStates();
-            _batteryOverlay.CheckVisibilityAndRender();
-        });
-
-        _menuBatteryStats.DropDownItems.AddRange(new ToolStripItem[]
-        {
-            _itemBatteryEnable,
-            new ToolStripSeparator(),
-            _itemBatteryPosLeft,
-            _itemBatteryPosRight,
-            new ToolStripSeparator(),
-            _itemBatteryHeadphones,
-            _itemBatteryMouse,
-            _itemBatteryKeyboard,
-            _itemBatteryController,
-            _itemBatteryOther,
-            new ToolStripSeparator(),
-            _itemBatteryPreview
-        });
-
-        _contextMenu.Items.Add(_menuBatteryStats);
-
-        _contextMenu.Items.Add(new ToolStripSeparator());
-
-        _itemHideBorder = new ToolStripMenuItem("Hide Top Border Line", null, (s, e) =>
-        {
-            _config.HideBorder = !_config.HideBorder;
-            _config.Save();
-            UpdateMenuStates();
-            _controller.ApplyAppearance(_config.Mode, _config.HideBorder);
-            ReassertOverlaysOnTop();
-        });
-
-        _itemStartup = new ToolStripMenuItem("Start with Windows", null, (s, e) =>
-        {
-            bool nextState = !IsStartupEnabled();
-            _config.RunAtStartup = nextState;
-            SetStartupRegistry(nextState);
-            _config.Save();
-            UpdateMenuStates();
-        });
-
-        _contextMenu.Items.Add(_itemHideBorder);
-        _contextMenu.Items.Add(_itemStartup);
-
-        _contextMenu.Items.Add(new ToolStripSeparator());
-
-        _itemCheckUpdates = new ToolStripMenuItem("Check for Updates...", null, async (s, e) =>
-        {
-            _contextMenu.DismissMenu();
-            await UpdateManager.CheckForUpdatesAsync(_config, isManualCheck: true);
-        });
-        _contextMenu.RegisterCloseOnClickItem(_itemCheckUpdates);
-
-        _itemAutoUpdate = new ToolStripMenuItem("Auto-Check for Updates", null, (s, e) =>
-        {
-            _config.AutoCheckUpdates = !_config.AutoCheckUpdates;
-            _config.Save();
-            UpdateMenuStates();
-        });
-
-        _contextMenu.Items.Add(_itemCheckUpdates);
-        _contextMenu.Items.Add(_itemAutoUpdate);
-
-        _contextMenu.Items.Add(new ToolStripSeparator());
-
-        var itemExit = new ToolStripMenuItem("Exit CleanTB", null, (s, e) =>
-        {
-            _contextMenu.DismissMenu();
-            _controller.RestoreDefault();
-            _statsOverlay.Hide();
-            _batteryOverlay.Hide();
-            Application.Exit();
-        });
-        _contextMenu.RegisterCloseOnClickItem(itemExit);
-
-        _contextMenu.Items.Add(itemExit);
+        );
     }
 
     private void SetMode(TaskbarMode mode)
     {
         _config.Mode = mode;
         _config.Save();
-        UpdateMenuStates();
+        UpdateTrayTooltip();
         _controller.ApplyAppearance(_config.Mode, _config.HideBorder);
         ReassertOverlaysOnTop();
+        _flyout.RefreshIfVisible();
+    }
+
+    private void UpdateTrayTooltip()
+    {
+        _notifyIcon.Text = $"CleanTB: {_config.Mode}";
     }
 
     private void ReassertOverlaysOnTop()
@@ -578,111 +363,6 @@ public class TrayIconManager : IDisposable
                 if (!_statsOverlay.IsDisposed) _statsOverlay.BringToTopMost();
             });
         }
-    }
-
-    private void UpdateMenuStates()
-    {
-        _itemClear.Checked = _config.Mode == TaskbarMode.Clear;
-        _itemBlur.Checked = _config.Mode == TaskbarMode.Blur;
-        _itemAcrylic.Checked = _config.Mode == TaskbarMode.Acrylic;
-        _itemTintDark.Checked = _config.Mode == TaskbarMode.TintedDark;
-        _itemTintLight.Checked = _config.Mode == TaskbarMode.TintedLight;
-        _itemNormal.Checked = _config.Mode == TaskbarMode.Normal;
-
-        _itemStatsEnable.Checked = _config.ShowHardwareStats;
-        _itemStatsPosLeft.Enabled = _config.ShowHardwareStats;
-        _itemStatsPosRight.Enabled = _config.ShowHardwareStats;
-
-        if (_config.StatsCustomX.HasValue)
-        {
-            _itemStatsPosLeft.Checked = false;
-            _itemStatsPosRight.Checked = false;
-        }
-        else
-        {
-            _itemStatsPosLeft.Checked = (_config.StatsPosition == StatsPosition.Left);
-            _itemStatsPosRight.Checked = (_config.StatsPosition == StatsPosition.Right);
-        }
-
-        _itemStatsDownload.Checked = _config.ShowDownloadSpeed;
-        _itemStatsUpload.Checked = _config.ShowUploadSpeed;
-        _itemStatsNetArrows.Checked = _config.ShowNetArrows;
-        _itemStatsCpu.Checked = _config.ShowCpu;
-        _itemStatsRam.Checked = _config.ShowRam;
-        _itemStatsGpu.Checked = _config.ShowGpu;
-
-        _menuStatsTemps.Enabled = _config.ShowHardwareStats;
-        _itemTempCpu.Enabled = _config.ShowCpu;
-        _itemTempRam.Enabled = _config.ShowRam;
-        _itemTempGpu.Enabled = _config.ShowGpu;
-        _itemTempCpu.Checked = _config.ShowCpuTemp;
-        _itemTempRam.Checked = _config.ShowRamTemp;
-        _itemTempGpu.Checked = _config.ShowGpuTemp;
-        _itemTempAccents.Checked = _config.ThermalWarningAccents;
-        _itemTempCelsius.Checked = !_config.UseFahrenheit;
-        _itemTempFahrenheit.Checked = _config.UseFahrenheit;
-
-        switch (_hardwareMonitor.ThermalStatus)
-        {
-            case ThermalAccessStatus.DirectPawnIo:
-                _itemTempStatus.Text = "✓ Direct CPU & RAM Sensors Active";
-                _itemTempStatus.Enabled = false;
-                break;
-            case ThermalAccessStatus.ExternalBridge:
-                _itemTempStatus.Text = "✓ CPU/RAM Active via Background Monitor";
-                _itemTempStatus.Enabled = true;
-                break;
-            case ThermalAccessStatus.NeedsPawnIo:
-                _itemTempStatus.Text = "Setup PawnIO Driver for CPU & RAM Temps...";
-                _itemTempStatus.Enabled = true;
-                break;
-            case ThermalAccessStatus.NeedsAdmin:
-                _itemTempStatus.Text = "Unlock CPU & RAM Temps (Restart as Admin)...";
-                _itemTempStatus.Enabled = true;
-                break;
-            default:
-                _itemTempStatus.Text = "Unlock CPU & RAM Temps (Setup Sensors)...";
-                _itemTempStatus.Enabled = true;
-                break;
-        }
-
-        // Battery HUD menu states
-        _itemBatteryEnable.Checked = _config.ShowBatteryStats;
-        _itemBatteryPosLeft.Enabled = _config.ShowBatteryStats;
-        _itemBatteryPosRight.Enabled = _config.ShowBatteryStats;
-        _itemBatteryHeadphones.Enabled = _config.ShowBatteryStats;
-        _itemBatteryMouse.Enabled = _config.ShowBatteryStats;
-        _itemBatteryKeyboard.Enabled = _config.ShowBatteryStats;
-        _itemBatteryController.Enabled = _config.ShowBatteryStats;
-        _itemBatteryOther.Enabled = _config.ShowBatteryStats;
-        _itemBatteryPreview.Enabled = _config.ShowBatteryStats;
-
-        bool isCustomBattery = _config.BatteryCustomX.HasValue && _config.BatteryCustomY.HasValue;
-
-        if (isCustomBattery)
-        {
-            _itemBatteryPosLeft.Checked = false;
-            _itemBatteryPosRight.Checked = false;
-        }
-        else
-        {
-            _itemBatteryPosLeft.Checked = (_config.BatteryPosition == StatsPosition.Left);
-            _itemBatteryPosRight.Checked = (_config.BatteryPosition == StatsPosition.Right);
-        }
-
-        _itemBatteryHeadphones.Checked = _config.ShowBatteryHeadphones;
-        _itemBatteryMouse.Checked = _config.ShowBatteryMouse;
-        _itemBatteryKeyboard.Checked = _config.ShowBatteryKeyboard;
-        _itemBatteryController.Checked = _config.ShowBatteryController;
-        _itemBatteryOther.Checked = _config.ShowBatteryOther;
-        _itemBatteryPreview.Checked = _config.BatteryPreviewMode;
-
-        _itemHideBorder.Checked = _config.HideBorder;
-        _itemStartup.Checked = IsStartupEnabled();
-        _itemAutoUpdate.Checked = _config.AutoCheckUpdates;
-
-        _itemHeader.Text = $"CleanTB v{UpdateManager.CurrentVersion} (Mode: {_config.Mode})";
-        _notifyIcon.Text = $"CleanTB: {_config.Mode}";
     }
 
     private bool IsStartupEnabled()
@@ -893,8 +573,8 @@ public class TrayIconManager : IDisposable
     {
         if (!justEnabled) return;
 
-        // Wait briefly for TriggerRefresh() to sample active direct or zero-admin external bridges
         await Task.Delay(250);
+        _flyout.RefreshIfVisible();
         if (_hardwareMonitor.ThermalStatus == ThermalAccessStatus.ExternalBridge)
         {
             return;
@@ -916,7 +596,7 @@ public class TrayIconManager : IDisposable
             return;
         }
 
-        _contextMenu.DismissMenu();
+        _flyout.DismissFlyout();
 
         if (_hardwareMonitor.ThermalStatus == ThermalAccessStatus.ExternalBridge)
         {
@@ -977,13 +657,13 @@ public class TrayIconManager : IDisposable
             else
             {
                 _hardwareMonitor.TriggerRefresh();
-                UpdateMenuStates();
+                _flyout.RefreshIfVisible();
             }
         }
         else
         {
             MessageBox.Show(
-                "PawnIO driver installation was not completed. GPU temperature will continue running normally.\n\nYou can retry anytime from Taskbar Hardware Stats → Temperatures.",
+                "PawnIO driver installation was not completed. GPU temperature will continue running normally.\n\nYou can retry anytime from the CleanTB settings flyout.",
                 "CleanTB",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information
@@ -993,7 +673,6 @@ public class TrayIconManager : IDisposable
 
     private static async Task<bool> TryInstallPawnIoAsync()
     {
-        // First try winget if available (clean official Microsoft-hosted manifest for namazso.PawnIO)
         try
         {
             using var wg = Process.Start(new ProcessStartInfo
@@ -1010,12 +689,8 @@ public class TrayIconManager : IDisposable
                 if (ThermalMonitor.IsPawnIoInstalled()) return true;
             }
         }
-        catch
-        {
-            // Fallback to direct official GitHub release installer below
-        }
+        catch { }
 
-        // Fallback: Download official PawnIO_setup.exe from GitHub releases and run installer
         try
         {
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
@@ -1097,10 +772,7 @@ public class TrayIconManager : IDisposable
             _notifyIcon.Visible = false;
             Application.Exit();
         }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            // User declined UAC prompt; keep running normally in standard mode
-        }
+        catch (System.ComponentModel.Win32Exception) { }
         catch (Exception ex)
         {
             MessageBox.Show(
@@ -1147,21 +819,6 @@ public class TrayIconManager : IDisposable
         return null;
     }
 
-    private static Image? CreateMenuHeaderLogo()
-    {
-        try
-        {
-            Size sz = SystemInformation.SmallIconSize;
-            using var ico = LoadLogoIcon(sz.Width, sz.Height);
-            if (ico != null)
-            {
-                return ico.ToBitmap();
-            }
-        }
-        catch { }
-        return null;
-    }
-
     private static Icon CreateCleanIcon()
     {
         var loaded = LoadLogoIcon(32, 32);
@@ -1197,6 +854,7 @@ public class TrayIconManager : IDisposable
         _autoUpdateTimer?.Stop();
         _autoUpdateTimer?.Dispose();
         _autoUpdateTimer = null;
+        _flyout.Dispose();
         _statsOverlay.Hide();
         _statsOverlay.Dispose();
         _batteryOverlay.Hide();
@@ -1206,8 +864,6 @@ public class TrayIconManager : IDisposable
         _listener.Dispose();
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
-        _itemHeader?.Image?.Dispose();
-        _contextMenu.Dispose();
     }
 
     private class TaskbarMessageListener : NativeWindow, IDisposable
@@ -1250,132 +906,6 @@ public class TrayIconManager : IDisposable
         public void Dispose()
         {
             DestroyHandle();
-        }
-    }
-
-    internal sealed class StickyContextMenuStrip : ContextMenuStrip, IMessageFilter
-    {
-        [DllImport("user32.dll")]
-        private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-        private bool _forceAllowClose;
-        private bool _filterInstalled;
-        private readonly System.Collections.Generic.HashSet<ToolStripItem> _closeOnClickItems = new();
-        private readonly System.Collections.Generic.HashSet<ToolStripDropDown> _hookedDropDowns = new();
-
-        public StickyContextMenuStrip()
-        {
-            RenderMode = ToolStripRenderMode.System;
-            ShowCheckMargin = false;
-            ShowImageMargin = true;
-
-            Closing += OnAnyDropDownClosing;
-            Opened += OnRootOpened;
-            Closed += OnRootClosed;
-        }
-
-        public void RegisterCloseOnClickItem(ToolStripItem item) => _closeOnClickItems.Add(item);
-
-        public void AttachStickySubmenus(ToolStripItemCollection items)
-        {
-            foreach (ToolStripItem item in items)
-            {
-                if (item is ToolStripMenuItem menuItem && menuItem.HasDropDownItems)
-                {
-                    HookDropDown(menuItem.DropDown);
-                    AttachStickySubmenus(menuItem.DropDownItems);
-                }
-            }
-        }
-
-        private void HookDropDown(ToolStripDropDown dropDown)
-        {
-            if (_hookedDropDowns.Add(dropDown))
-            {
-                dropDown.Closing += OnAnyDropDownClosing;
-                dropDown.ItemClicked += OnAnyItemClicked;
-            }
-        }
-
-        private void OnRootOpened(object? sender, EventArgs e)
-        {
-            _forceAllowClose = false;
-            if (IsHandleCreated)
-            {
-                SetForegroundWindow(Handle);
-            }
-            if (!_filterInstalled)
-            {
-                Application.AddMessageFilter(this);
-                _filterInstalled = true;
-            }
-        }
-
-        private void OnRootClosed(object? sender, ToolStripDropDownClosedEventArgs e)
-        {
-            _forceAllowClose = false;
-            if (_filterInstalled)
-            {
-                Application.RemoveMessageFilter(this);
-                _filterInstalled = false;
-            }
-        }
-
-        public void DismissMenu()
-        {
-            _forceAllowClose = true;
-            if (Visible)
-            {
-                Close(ToolStripDropDownCloseReason.CloseCalled);
-            }
-        }
-
-        private void OnAnyItemClicked(object? sender, ToolStripItemClickedEventArgs e)
-        {
-            if (e.ClickedItem != null && _closeOnClickItems.Contains(e.ClickedItem))
-            {
-                _forceAllowClose = true;
-            }
-        }
-
-        protected override void OnItemClicked(ToolStripItemClickedEventArgs e)
-        {
-            if (e.ClickedItem != null && _closeOnClickItems.Contains(e.ClickedItem))
-            {
-                _forceAllowClose = true;
-            }
-            base.OnItemClicked(e);
-        }
-
-        private void OnAnyDropDownClosing(object? sender, ToolStripDropDownClosingEventArgs e)
-        {
-            if (!_forceAllowClose && e.CloseReason == ToolStripDropDownCloseReason.ItemClicked)
-            {
-                e.Cancel = true;
-            }
-        }
-
-        public bool PreFilterMessage(ref Message m)
-        {
-            const int WM_KEYDOWN = 0x0100;
-            const int WM_SYSKEYDOWN = 0x0104;
-
-            if ((m.Msg == WM_KEYDOWN || m.Msg == WM_SYSKEYDOWN) && (int)m.WParam == (int)Keys.Return && Visible)
-            {
-                BeginInvoke(DismissMenu);
-                return true;
-            }
-            return false;
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (_filterInstalled)
-            {
-                Application.RemoveMessageFilter(this);
-                _filterInstalled = false;
-            }
-            base.Dispose(disposing);
         }
     }
 }

@@ -179,7 +179,7 @@ public class TaskbarBatteryOverlay : Form
 
     private readonly AppConfig _config;
     private readonly PeripheralBatteryMonitor _batteryMonitor;
-    private readonly ContextMenuStrip _contextMenu;
+    private readonly Action<Point> _onOpenMenu;
     private TaskbarStatsOverlay? _statsOverlay;
 
     private bool _isDragging;
@@ -213,11 +213,11 @@ public class TaskbarBatteryOverlay : Form
     private bool _isHiddenByFullscreen;
     private readonly System.Windows.Forms.Timer _fullscreenCheckTimer;
 
-    public TaskbarBatteryOverlay(AppConfig config, PeripheralBatteryMonitor batteryMonitor, ContextMenuStrip contextMenu)
+    public TaskbarBatteryOverlay(AppConfig config, PeripheralBatteryMonitor batteryMonitor, Action<Point> onOpenMenu)
     {
         _config = config;
         _batteryMonitor = batteryMonitor;
-        _contextMenu = contextMenu;
+        _onOpenMenu = onOpenMenu;
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -307,7 +307,7 @@ public class TaskbarBatteryOverlay : Form
         {
             if (e.Button == MouseButtons.Right)
             {
-                _contextMenu.Show(Cursor.Position);
+                _onOpenMenu(Cursor.Position);
             }
         };
     }

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Net.NetworkInformation;
 using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -53,7 +52,64 @@ public class HardwareMonitor : IDisposable
     [DllImport("psapi.dll", SetLastError = true)]
     private static extern bool EmptyWorkingSet(IntPtr hProcess);
 
-    // --- Native PDH for ultra-low memory GPU Monitoring ---
+    // --- Native GetIfTable2 (zero-allocation Task Manager matched NIC throughput) ---
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MIB_IF_ROW2
+    {
+        public ulong InterfaceLuid;
+        public uint InterfaceIndex;
+        public Guid InterfaceGuid;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 257)]
+        public string Alias;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 257)]
+        public string Description;
+        public uint PhysicalAddressLength;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+        public byte[] PhysicalAddress;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+        public byte[] PermanentPhysicalAddress;
+        public uint Mtu;
+        public uint Type;
+        public uint TunnelType;
+        public uint MediaType;
+        public uint PhysicalMediumType;
+        public uint AccessType;
+        public uint DirectionType;
+        public byte Flags; // bit0=HardwareInterface, bit1=FilterInterface, bit2=ConnectorPresent
+        public uint OperStatus;
+        public uint AdminStatus;
+        public uint MediaConnectState;
+        public Guid NetworkGuid;
+        public uint ConnectionType;
+        public ulong TransmitLinkSpeed;
+        public ulong ReceiveLinkSpeed;
+        public ulong InOctets;
+        public ulong InUcastPkts;
+        public ulong InNUcastPkts;
+        public ulong InDiscards;
+        public ulong InErrors;
+        public ulong InUnknownProtos;
+        public ulong InUcastOctets;
+        public ulong InMulticastOctets;
+        public ulong InBroadcastOctets;
+        public ulong OutOctets;
+        public ulong OutUcastPkts;
+        public ulong OutNUcastPkts;
+        public ulong OutDiscards;
+        public ulong OutErrors;
+        public ulong OutUcastOctets;
+        public ulong OutMulticastOctets;
+        public ulong OutBroadcastOctets;
+        public ulong OutQLen;
+    }
+
+    [DllImport("iphlpapi.dll")]
+    private static extern int GetIfTable2(out IntPtr Table);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern void FreeMibTable(IntPtr Memory);
+
+    // --- Native PDH for Task Manager synced CPU % & GPU % ---
     private const uint PDH_FMT_DOUBLE = 0x00000200;
     private const uint PDH_MORE_DATA = 0x800007D2;
 
@@ -65,6 +121,14 @@ public class HardwareMonitor : IDisposable
 
     [DllImport("pdh.dll", SetLastError = true)]
     private static extern int PdhCollectQueryData(IntPtr hQuery);
+
+    [DllImport("pdh.dll", SetLastError = true)]
+    private static extern int PdhGetFormattedCounterValue(
+        IntPtr hCounter,
+        uint dwFormat,
+        out uint lpdwType,
+        out PDH_FMT_COUNTERVALUE_DOUBLE pValue
+    );
 
     [StructLayout(LayoutKind.Sequential)]
     private struct PDH_FMT_COUNTERVALUE_DOUBLE
@@ -104,22 +168,26 @@ public class HardwareMonitor : IDisposable
     private ulong _prevIdleTime;
     private ulong _prevKernelTime;
     private ulong _prevUserTime;
-    private DateTime _prevNetCheckTime = DateTime.UtcNow;
-    private long _prevBytesReceived;
-    private long _prevBytesSent;
-    private bool _isFirstSample = true;
+
+    // Native PDH CPU Utility query (matches Task Manager % Processor Utility)
+    private IntPtr _hCpuQuery = IntPtr.Zero;
+    private IntPtr _hCpuCounter = IntPtr.Zero;
+    private bool _cpuPdhInitialized = false;
+
+    // High-precision per-interface LUID tracking
+    private long _prevNetTimestamp;
+    private readonly Dictionary<ulong, (ulong rx, ulong tx)> _prevNicOctets = new();
+    private readonly Dictionary<ulong, (ulong rx, ulong tx)> _currNicOctets = new();
+    private bool _isFirstNetSample = true;
     private int _tickCount = 0;
 
-    // Cached network interfaces to eliminate per-second allocations
-    private NetworkInterface[]? _cachedInterfaces;
-    private DateTime _lastInterfaceRefresh = DateTime.MinValue;
-
-    // Native GPU query handles (zero .NET PerformanceCounter overhead)
+    // Native PDH GPU query handles across all GPU engines (3D, Copy, VideoDecode, Compute, etc.)
     private IntPtr _hGpuQuery = IntPtr.Zero;
     private IntPtr _hGpuCounter = IntPtr.Zero;
     private bool _gpuInitialized = false;
     private IntPtr _gpuPdhBuffer = IntPtr.Zero;
     private uint _gpuPdhBufferSize = 0;
+    private readonly Dictionary<string, double> _gpuEngineTotals = new(StringComparer.OrdinalIgnoreCase);
 
     // Temperature telemetry monitor (Only active when user enables temperature toggles)
     private readonly ThermalMonitor _thermalMonitor = new();
@@ -145,7 +213,7 @@ public class HardwareMonitor : IDisposable
     {
         _config = config;
 
-        // Initialize CPU baseline
+        // Initialize fallback GetSystemTimes baseline
         if (GetSystemTimes(out var idle, out var kernel, out var user))
         {
             _prevIdleTime = FileTimeToUInt64(idle);
@@ -153,12 +221,39 @@ public class HardwareMonitor : IDisposable
             _prevUserTime = FileTimeToUInt64(user);
         }
 
-        // Initialize Net baseline
-        GetTotalNetworkBytes(out _prevBytesReceived, out _prevBytesSent);
-        _prevNetCheckTime = DateTime.UtcNow;
+        // Initialize PDH % Processor Utility baseline (matches Windows 10/11 Task Manager CPU %)
+        InitializeCpuPdh();
+
+        // Initialize Network baseline
+        SampleNetworkOctets(_prevNicOctets);
+        _prevNetTimestamp = Stopwatch.GetTimestamp();
 
         // Poll every 1000ms
         _timer = new System.Threading.Timer(OnTick, null, 500, 1000);
+    }
+
+    private void InitializeCpuPdh()
+    {
+        try
+        {
+            if (PdhOpenQuery(null, IntPtr.Zero, out _hCpuQuery) == 0)
+            {
+                if (PdhAddEnglishCounterW(_hCpuQuery, @"\Processor Information(_Total)\% Processor Utility", IntPtr.Zero, out _hCpuCounter) == 0)
+                {
+                    PdhCollectQueryData(_hCpuQuery);
+                    _cpuPdhInitialized = true;
+                }
+                else
+                {
+                    PdhCloseQuery(_hCpuQuery);
+                    _hCpuQuery = IntPtr.Zero;
+                }
+            }
+        }
+        catch
+        {
+            _cpuPdhInitialized = false;
+        }
     }
 
     private void OnTick(object? state)
@@ -169,69 +264,61 @@ public class HardwareMonitor : IDisposable
         {
             _tickCount++;
 
-            // 1. CPU Measurement (Win32 GetSystemTimes: ~0.0001ms, 0 allocations)
-            int cpuPercent = 0;
-            if (GetSystemTimes(out var idle, out var kernel, out var user))
-            {
-                ulong currentIdle = FileTimeToUInt64(idle);
-                ulong currentKernel = FileTimeToUInt64(kernel);
-                ulong currentUser = FileTimeToUInt64(user);
+            // 1. CPU Measurement (Task Manager synced % Processor Utility via native PDH, GetSystemTimes fallback)
+            int cpuPercent = SampleCpuUsage();
 
-                ulong idleDelta = currentIdle - _prevIdleTime;
-                ulong kernelDelta = currentKernel - _prevKernelTime;
-                ulong userDelta = currentUser - _prevUserTime;
-                ulong totalDelta = kernelDelta + userDelta;
-
-                if (totalDelta > 0)
-                {
-                    double usage = (double)(totalDelta - idleDelta) * 100.0 / totalDelta;
-                    cpuPercent = (int)Math.Clamp(Math.Round(usage), 0, 100);
-                }
-
-                _prevIdleTime = currentIdle;
-                _prevKernelTime = currentKernel;
-                _prevUserTime = currentUser;
-            }
-
-            // 2. RAM Measurement (Win32 GlobalMemoryStatusEx: ~0.0001ms, 0 allocations)
+            // 2. RAM Measurement (Task Manager synced rounded physical memory in use %)
             int ramPercent = 0;
             double ramUsedGB = 0;
             double ramTotalGB = 0;
-            if (GlobalMemoryStatusEx(_memStatus))
+            if (GlobalMemoryStatusEx(_memStatus) && _memStatus.ullTotalPhys > 0)
             {
-                ramPercent = (int)_memStatus.dwMemoryLoad;
+                ulong usedPhys = _memStatus.ullTotalPhys - _memStatus.ullAvailPhys;
+                ramPercent = (int)Math.Clamp(Math.Round((double)usedPhys * 100.0 / _memStatus.ullTotalPhys), 0, 100);
                 ramTotalGB = _memStatus.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
-                ramUsedGB = (_memStatus.ullTotalPhys - _memStatus.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0);
+                ramUsedGB = usedPhys / (1024.0 * 1024.0 * 1024.0);
             }
 
-            // 3. Network Speed Measurement (Reliable .NET NetworkInterface with caching)
-            DateTime now = DateTime.UtcNow;
-            double elapsedSeconds = (now - _prevNetCheckTime).TotalSeconds;
+            // 3. Network Speed Measurement (GetIfTable2 physical hardware NICs + Stopwatch sub-ms elapsed)
+            long nowTs = Stopwatch.GetTimestamp();
+            double elapsedSeconds = (nowTs - _prevNetTimestamp) / (double)Stopwatch.Frequency;
             if (elapsedSeconds < 0.2) elapsedSeconds = 1.0;
 
-            GetTotalNetworkBytes(out long currentBytesReceived, out long currentBytesSent);
+            _currNicOctets.Clear();
+            SampleNetworkOctets(_currNicOctets);
 
             long downloadSpeedBps = 0;
             long uploadSpeedBps = 0;
 
-            if (!_isFirstSample)
+            if (!_isFirstNetSample)
             {
-                long downDelta = currentBytesReceived - _prevBytesReceived;
-                long upDelta = currentBytesSent - _prevBytesSent;
+                ulong downDelta = 0;
+                ulong upDelta = 0;
+                foreach (var kv in _currNicOctets)
+                {
+                    if (_prevNicOctets.TryGetValue(kv.Key, out var prev))
+                    {
+                        if (kv.Value.rx >= prev.rx) downDelta += kv.Value.rx - prev.rx;
+                        if (kv.Value.tx >= prev.tx) upDelta += kv.Value.tx - prev.tx;
+                    }
+                }
 
-                if (downDelta > 0) downloadSpeedBps = (long)(downDelta / elapsedSeconds);
-                if (upDelta > 0) uploadSpeedBps = (long)(upDelta / elapsedSeconds);
+                downloadSpeedBps = (long)(downDelta / elapsedSeconds);
+                uploadSpeedBps = (long)(upDelta / elapsedSeconds);
             }
             else
             {
-                _isFirstSample = false;
+                _isFirstNetSample = false;
             }
 
-            _prevBytesReceived = currentBytesReceived;
-            _prevBytesSent = currentBytesSent;
-            _prevNetCheckTime = now;
+            _prevNicOctets.Clear();
+            foreach (var kv in _currNicOctets)
+            {
+                _prevNicOctets[kv.Key] = kv.Value;
+            }
+            _prevNetTimestamp = nowTs;
 
-            // 4. GPU Measurement (Native PDH Direct Wildcard Query)
+            // 4. GPU Measurement (Task Manager synced all-engine max per GPU via native PDH)
             int gpuPercent = 0;
             if (_config.ShowGpu)
             {
@@ -297,72 +384,128 @@ public class HardwareMonitor : IDisposable
         }
     }
 
-    private void RefreshNetworkInterfacesIfNeeded(bool force = false)
+    private int SampleCpuUsage()
     {
-        if (force || _cachedInterfaces == null || _cachedInterfaces.Length == 0 || (DateTime.UtcNow - _lastInterfaceRefresh).TotalSeconds > 30)
+        if (_cpuPdhInitialized && _hCpuQuery != IntPtr.Zero && _hCpuCounter != IntPtr.Zero)
         {
             try
             {
-                var list = new List<NetworkInterface>();
-                foreach (var iface in NetworkInterface.GetAllNetworkInterfaces())
+                if (PdhCollectQueryData(_hCpuQuery) == 0 &&
+                    PdhGetFormattedCounterValue(_hCpuCounter, PDH_FMT_DOUBLE, out _, out var val) == 0 &&
+                    val.CStatus == 0)
                 {
-                    if (iface.OperationalStatus == OperationalStatus.Up &&
-                        iface.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
-                        iface.NetworkInterfaceType != NetworkInterfaceType.Tunnel &&
-                        !iface.Description.StartsWith("WAN Miniport", StringComparison.OrdinalIgnoreCase) &&
-                        !iface.Description.Contains("Filter", StringComparison.OrdinalIgnoreCase) &&
-                        !iface.Description.Contains("QoS", StringComparison.OrdinalIgnoreCase))
+                    // Update GetSystemTimes baseline in background cleanly
+                    if (GetSystemTimes(out var i2, out var k2, out var u2))
                     {
-                        list.Add(iface);
+                        _prevIdleTime = FileTimeToUInt64(i2);
+                        _prevKernelTime = FileTimeToUInt64(k2);
+                        _prevUserTime = FileTimeToUInt64(u2);
                     }
+                    return (int)Math.Clamp(Math.Round(val.doubleValue), 0, 100);
                 }
-
-                // Fallback to any active non-loopback interface if strict physical filter found none
-                if (list.Count == 0)
-                {
-                    foreach (var iface in NetworkInterface.GetAllNetworkInterfaces())
-                    {
-                        if (iface.OperationalStatus == OperationalStatus.Up &&
-                            iface.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
-                            iface.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
-                        {
-                            list.Add(iface);
-                        }
-                    }
-                }
-
-                _cachedInterfaces = list.ToArray();
-                _lastInterfaceRefresh = DateTime.UtcNow;
             }
             catch { }
         }
-    }
 
-    private void GetTotalNetworkBytes(out long totalReceived, out long totalSent)
-    {
-        totalReceived = 0;
-        totalSent = 0;
-
-        RefreshNetworkInterfacesIfNeeded();
-        if (_cachedInterfaces == null || _cachedInterfaces.Length == 0)
+        if (GetSystemTimes(out var idle, out var kernel, out var user))
         {
-            RefreshNetworkInterfacesIfNeeded(force: true);
+            ulong currentIdle = FileTimeToUInt64(idle);
+            ulong currentKernel = FileTimeToUInt64(kernel);
+            ulong currentUser = FileTimeToUInt64(user);
+
+            ulong idleDelta = currentIdle - _prevIdleTime;
+            ulong kernelDelta = currentKernel - _prevKernelTime;
+            ulong userDelta = currentUser - _prevUserTime;
+            ulong totalDelta = kernelDelta + userDelta;
+
+            _prevIdleTime = currentIdle;
+            _prevKernelTime = currentKernel;
+            _prevUserTime = currentUser;
+
+            if (totalDelta > 0)
+            {
+                double usage = (double)(totalDelta - idleDelta) * 100.0 / totalDelta;
+                return (int)Math.Clamp(Math.Round(usage), 0, 100);
+            }
         }
 
-        if (_cachedInterfaces == null) return;
+        return 0;
+    }
 
-        foreach (var iface in _cachedInterfaces)
+    private static bool IsVirtualOrTunnelAdapter(in MIB_IF_ROW2 r)
+    {
+        // Loopback (24), Tunnel (131)
+        if (r.Type == 24 || r.Type == 131) return true;
+        string desc = r.Description ?? string.Empty;
+        string alias = r.Alias ?? string.Empty;
+
+        return desc.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("VMware", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("VirtualBox", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("vEthernet", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("WAN Miniport", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("Loopback", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("WireGuard", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("Wintun", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("Tailscale", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("TAP-Windows", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("ZeroTier", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("NordLynx", StringComparison.OrdinalIgnoreCase) ||
+               alias.StartsWith("vEthernet", StringComparison.OrdinalIgnoreCase) ||
+               alias.Contains("Loopback", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void SampleNetworkOctets(Dictionary<ulong, (ulong rx, ulong tx)> target)
+    {
+        IntPtr tablePtr = IntPtr.Zero;
+        try
         {
-            try
+            if (GetIfTable2(out tablePtr) != 0 || tablePtr == IntPtr.Zero) return;
+
+            int count = Marshal.ReadInt32(tablePtr);
+            IntPtr rowPtr = IntPtr.Add(tablePtr, 8);
+            int rowSize = Marshal.SizeOf<MIB_IF_ROW2>();
+
+            bool anyHardwareFound = false;
+            for (int i = 0; i < count; i++)
             {
-                var stats = iface.GetIPStatistics();
-                totalReceived += stats.BytesReceived;
-                totalSent += stats.BytesSent;
+                var r = Marshal.PtrToStructure<MIB_IF_ROW2>(IntPtr.Add(rowPtr, i * rowSize));
+                if (r.OperStatus != 1) continue; // IfOperStatusUp
+
+                bool isHardware = (r.Flags & 0x01) != 0;
+                bool isFilter = (r.Flags & 0x02) != 0;
+                bool hasConnector = (r.Flags & 0x04) != 0;
+
+                if (isHardware && !isFilter && hasConnector && !IsVirtualOrTunnelAdapter(in r))
+                {
+                    target[r.InterfaceLuid] = (r.InOctets, r.OutOctets);
+                    anyHardwareFound = true;
+                }
             }
-            catch
+
+            // Fallback (e.g. USB/PPP tethering where HardwareInterface flag may be unset)
+            if (!anyHardwareFound)
             {
-                // Invalidate cache if an adapter state changed
-                _lastInterfaceRefresh = DateTime.MinValue;
+                for (int i = 0; i < count; i++)
+                {
+                    var r = Marshal.PtrToStructure<MIB_IF_ROW2>(IntPtr.Add(rowPtr, i * rowSize));
+                    if (r.OperStatus != 1) continue;
+                    bool isFilter = (r.Flags & 0x02) != 0;
+                    if (!isFilter && !IsVirtualOrTunnelAdapter(in r))
+                    {
+                        target[r.InterfaceLuid] = (r.InOctets, r.OutOctets);
+                    }
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            if (tablePtr != IntPtr.Zero)
+            {
+                try { FreeMibTable(tablePtr); } catch { }
             }
         }
     }
@@ -375,7 +518,7 @@ public class HardwareMonitor : IDisposable
             {
                 if (PdhOpenQuery(null, IntPtr.Zero, out _hGpuQuery) == 0)
                 {
-                    if (PdhAddEnglishCounterW(_hGpuQuery, @"\GPU Engine(*engtype_3D*)\Utilization Percentage", IntPtr.Zero, out _hGpuCounter) == 0)
+                    if (PdhAddEnglishCounterW(_hGpuQuery, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out _hGpuCounter) == 0)
                     {
                         PdhCollectQueryData(_hGpuQuery);
                         _gpuInitialized = true;
@@ -404,25 +547,42 @@ public class HardwareMonitor : IDisposable
                 if (_gpuPdhBuffer == IntPtr.Zero || _gpuPdhBufferSize < bufferSize)
                 {
                     if (_gpuPdhBuffer != IntPtr.Zero) Marshal.FreeHGlobal(_gpuPdhBuffer);
-                    _gpuPdhBufferSize = bufferSize + 1024;
+                    _gpuPdhBufferSize = bufferSize + 2048;
                     _gpuPdhBuffer = Marshal.AllocHGlobal((int)_gpuPdhBufferSize);
                 }
 
                 uint actualSize = _gpuPdhBufferSize;
                 if (PdhGetFormattedCounterArrayW(_hGpuCounter, PDH_FMT_DOUBLE, ref actualSize, ref itemCount, _gpuPdhBuffer) == 0)
                 {
-                    double total = 0;
+                    // Task Manager computes GPU % by summing per (LUID, Phys, Engine, EngType) across all PIDs,
+                    // then taking the MAX across engines of each GPU.
+                    _gpuEngineTotals.Clear();
                     int itemSize = Marshal.SizeOf<PDH_FMT_COUNTERVALUE_ITEM_DOUBLE>();
+
                     for (int i = 0; i < itemCount; i++)
                     {
                         IntPtr itemPtr = IntPtr.Add(_gpuPdhBuffer, i * itemSize);
                         var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM_DOUBLE>(itemPtr);
-                        if (item.TaggedValue.CStatus == 0 && item.TaggedValue.doubleValue > 0)
+                        if (item.TaggedValue.CStatus == 0 && item.TaggedValue.doubleValue > 0 && item.szName != IntPtr.Zero)
                         {
-                            total += item.TaggedValue.doubleValue;
+                            string? instName = Marshal.PtrToStringUni(item.szName);
+                            if (string.IsNullOrEmpty(instName)) continue;
+
+                            int luidIdx = instName.IndexOf("luid_", StringComparison.OrdinalIgnoreCase);
+                            string engineKey = luidIdx >= 0 ? instName.Substring(luidIdx) : instName;
+
+                            _gpuEngineTotals.TryGetValue(engineKey, out double acc);
+                            _gpuEngineTotals[engineKey] = acc + item.TaggedValue.doubleValue;
                         }
                     }
-                    return (int)Math.Clamp(Math.Round(total), 0, 100);
+
+                    double maxEngine = 0;
+                    foreach (double val in _gpuEngineTotals.Values)
+                    {
+                        if (val > maxEngine) maxEngine = val;
+                    }
+
+                    return (int)Math.Clamp(Math.Round(maxEngine), 0, 100);
                 }
             }
         }
@@ -431,8 +591,32 @@ public class HardwareMonitor : IDisposable
         return 0;
     }
 
-    public static string FormatSpeed(long bytesPerSec)
+    public static string FormatSpeed(long bytesPerSec) => FormatSpeed(bytesPerSec, useBitsPerSecond: true);
+
+    public static string FormatSpeed(long bytesPerSec, bool useBitsPerSecond)
     {
+        if (useBitsPerSecond)
+        {
+            // Matches Windows Task Manager (Performance & Processes tabs): Kbps / Mbps / Gbps (decimal 1000)
+            long bitsPerSec = bytesPerSec * 8L;
+            if (bitsPerSec < 100)
+            {
+                return "0 Kbps";
+            }
+            if (bitsPerSec < 1_000_000)
+            {
+                double kbps = bitsPerSec / 1000.0;
+                return kbps >= 100 ? $"{kbps:F0} Kbps" : $"{kbps:F1} Kbps";
+            }
+            if (bitsPerSec < 1_000_000_000)
+            {
+                double mbps = bitsPerSec / 1_000_000.0;
+                return mbps >= 100 ? $"{mbps:F0} Mbps" : $"{mbps:F1} Mbps";
+            }
+            double gbps = bitsPerSec / 1_000_000_000.0;
+            return $"{gbps:F2} Gbps";
+        }
+
         if (bytesPerSec < 1024)
         {
             return $"{bytesPerSec} B/s";
@@ -458,6 +642,12 @@ public class HardwareMonitor : IDisposable
     {
         _timer?.Dispose();
         _thermalMonitor.Dispose();
+        if (_hCpuQuery != IntPtr.Zero)
+        {
+            try { PdhCloseQuery(_hCpuQuery); } catch { }
+            _hCpuQuery = IntPtr.Zero;
+            _hCpuCounter = IntPtr.Zero;
+        }
         if (_gpuPdhBuffer != IntPtr.Zero)
         {
             Marshal.FreeHGlobal(_gpuPdhBuffer);

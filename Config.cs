@@ -39,10 +39,12 @@ public class AppConfig
     public bool ShowRamTemp { get; set; } = true;
     public bool ShowGpuTemp { get; set; } = true;
     public bool UseFahrenheit { get; set; } = false;
+    public bool UseBitsPerSecond { get; set; } = true;
     public bool ThermalWarningAccents { get; set; } = true;
     public bool StatsClickThrough { get; set; } = false;
     public int? StatsCustomX { get; set; } = null;
     public int? StatsCustomY { get; set; } = null;
+    public bool? FlyoutDarkTheme { get; set; } = null;
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool NeedsElevationForTemps => ShowHardwareStats && ((ShowCpu && ShowCpuTemp) || (ShowRam && ShowRamTemp));
