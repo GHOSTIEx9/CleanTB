@@ -18,9 +18,9 @@
     <TieredCompilation>false</TieredCompilation>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
-    <Version>1.0.8</Version>
-    <AssemblyVersion>1.0.8.0</AssemblyVersion>
-    <FileVersion>1.0.8.0</FileVersion>
+    <Version>1.0.9</Version>
+    <AssemblyVersion>1.0.9.0</AssemblyVersion>
+    <FileVersion>1.0.9.0</FileVersion>
     <Company>CleanTB</Company>
     <Product>CleanTB</Product>
     <Description>Windows 11 Transparent and Translucent Taskbar with Hardware Stats HUD</Description>
@@ -33,9 +33,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="PortableBootstrapper\**" />
+    <None Remove="PortableBootstrapper\**" />
     <EmbeddedResource Include="app.ico" />
     <EmbeddedResource Include="ExplorerTAP.dll" />
     <EmbeddedResource Include="ExplorerHooks.dll" />
+    <EmbeddedResource Include="PawnIO_setup.exe" />
     <None Update="ExplorerTAP.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

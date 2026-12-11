@@ -80,12 +80,12 @@ public class AppConfig
     // Automatic Update Check
     public bool AutoCheckUpdates { get; set; } = true;
 
-    private static readonly string ConfigPath = Path.Combine(
+    private static readonly string LegacyConfigPath = Path.Combine(
         AppDomain.CurrentDomain.BaseDirectory,
         "config.json"
     );
 
-    private static readonly string BackupConfigPath = Path.Combine(
+    private static readonly string ConfigPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "CleanTB",
         "config.json"
@@ -101,13 +101,14 @@ public class AppConfig
                 var config = JsonSerializer.Deserialize<AppConfig>(json);
                 if (config != null) return config;
             }
-            if (File.Exists(BackupConfigPath))
+            if (File.Exists(LegacyConfigPath))
             {
-                string json = File.ReadAllText(BackupConfigPath);
+                string json = File.ReadAllText(LegacyConfigPath);
                 var config = JsonSerializer.Deserialize<AppConfig>(json);
                 if (config != null)
                 {
                     config.Save();
+                    try { File.Delete(LegacyConfigPath); } catch { }
                     return config;
                 }
             }
@@ -118,21 +119,12 @@ public class AppConfig
 
     public void Save()
     {
-        string json = string.Empty;
         try
         {
-            json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(ConfigPath, json);
-        }
-        catch { }
-
-        try
-        {
-            if (string.IsNullOrEmpty(json))
-                json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-            string? dir = Path.GetDirectoryName(BackupConfigPath);
+            string json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+            string? dir = Path.GetDirectoryName(ConfigPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(BackupConfigPath, json);
+            File.WriteAllText(ConfigPath, json);
         }
         catch { }
     }

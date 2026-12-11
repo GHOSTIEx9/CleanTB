@@ -86,7 +86,7 @@ CleanTB keeps resource usage ultra-low by keeping heavy sensor engines completel
 | **CPU Utilization** | **< 0.1%** (event-driven message loop + 1s lightweight native Win32 polling) |
 | **Disk I/O** | **0 KB/s** (no background logging or telemetry) |
 | **Network Usage** | **0 KB/s** (offline except optional GitHub Releases update check) |
-| **Portable Packaging** | **Single standalone `CleanTB.exe`** (no visible `.dll` clutter in your app folder — native runtime files are extracted cleanly inside `%LOCALAPPDATA%\CleanTB`) |
+| **Portable Packaging** | **Zero folder clutter**: both **`CleanTB.exe`** (standalone) and **`CleanTB-Portable.exe`** (~6 MB with 1-click `.NET 8` setup if needed) store `config.json`, logs, and extracted runtime files cleanly in `%LOCALAPPDATA%\CleanTB` |
 
 ---
 
@@ -106,13 +106,15 @@ CleanTB runs quietly in your **System Tray** (near the clock):
 
 ## 📦 Download & Run
 
-CleanTB is **100% self-contained and portable** — a single `CleanTB.exe` with no installer, no wizard, and no extra runtime downloads required.
+Choose whichever release package fits best (both support all CleanTB features and seamless in-place updates):
 
-1. Download **`CleanTB.exe`** directly from the [Releases](https://github.com/GHOSTIEx9/CleanTB/releases) page.
-2. Double-click **`CleanTB.exe`** anywhere and approve the Windows UAC prompt (allows instant CPU/RAM temperature toggling without restarting).
-3. CleanTB launches directly into your system tray!
-   * *Tip: **Start with Windows** is enabled by default so CleanTB launches cleanly on boot without prompting UAC (you can toggle it anytime in the tray menu).*
-   * *Tip: To monitor CPU or RAM temperatures, enable them under **Taskbar Hardware Stats → Temperatures** (requires the signed [PawnIO](https://github.com/namazso/PawnIO.Setup/releases) driver, or a running background monitor like HWiNFO64 / Core Temp / AIDA64 / LibreHardwareMonitor).*
+- **`CleanTB.exe`** (~73 MB) — **Full Standalone Build** (100% self-contained with `.NET 8` bundled; works offline out of the box).
+- **`CleanTB-Portable.exe`** (~6 MB) — **Lightweight Portable Build** (uses system `.NET 8 Desktop Runtime` when present, or downloads and installs it automatically in **1 click** with zero extra steps).
+
+1. Download **`CleanTB.exe`** or **`CleanTB-Portable.exe`** from the [Releases](https://github.com/GHOSTIEx9/CleanTB/releases) page.
+2. Double-click the executable anywhere and approve the Windows UAC prompt (CPU & DDR3/DDR4/DDR5 RAM temperature sensors via signed `PawnIO` are built directly into CleanTB with no extra download prompts).
+3. CleanTB launches cleanly into your system tray without generating `config.json` or `.dll` files next to the app.
+   * *Tip: **Start with Windows** is enabled by default so CleanTB launches cleanly on boot without prompting UAC (you can toggle it anytime in the flyout).*
 
 ---
 
@@ -140,7 +142,7 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 CleanTB is built with a strict privacy-first design:
 - **Zero Telemetry or Analytics**: CleanTB never tracks, collects, or uploads user data or analytics.
 - **GitHub-Only Network Access**: Network requests are exclusively restricted to querying public GitHub Releases API for update checks (can be disabled anytime via the tray menu).
-- **Local Storage**: All settings are stored locally in `config.json` inside the app directory.
+- **Local Storage**: All settings are stored cleanly inside `%LOCALAPPDATA%\CleanTB\config.json` (zero files generated next to the app).
 
 ---
 

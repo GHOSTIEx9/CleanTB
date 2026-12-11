@@ -22,7 +22,7 @@ public static class UpdateManager
         get
         {
             var ver = Assembly.GetExecutingAssembly().GetName().Version;
-            return ver != null ? new Version(ver.Major, ver.Minor, Math.Max(0, ver.Build)) : new Version(1, 0, 8);
+            return ver != null ? new Version(ver.Major, ver.Minor, Math.Max(0, ver.Build)) : new Version(1, 0, 9);
         }
     }
 
@@ -97,21 +97,33 @@ public static class UpdateManager
                 return;
             }
 
+            bool isPortable = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLEANTB_LAUNCH_EXE"));
+            string desiredAsset = isPortable ? "CleanTB-Portable.exe" : "CleanTB.exe";
             string downloadUrl = "";
+            string fallbackUrl = "";
             if (root.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
             {
                 foreach (var asset in assetsProp.EnumerateArray())
                 {
                     if (asset.TryGetProperty("name", out var nameProp) &&
-                        string.Equals(nameProp.GetString(), "CleanTB.exe", StringComparison.OrdinalIgnoreCase))
+                        asset.TryGetProperty("browser_download_url", out var urlProp))
                     {
-                        if (asset.TryGetProperty("browser_download_url", out var urlProp))
+                        string assetName = nameProp.GetString() ?? "";
+                        if (string.Equals(assetName, desiredAsset, StringComparison.OrdinalIgnoreCase))
                         {
                             downloadUrl = urlProp.GetString() ?? "";
                             break;
                         }
+                        if (string.Equals(assetName, "CleanTB.exe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            fallbackUrl = urlProp.GetString() ?? "";
+                        }
                     }
                 }
+            }
+            if (string.IsNullOrEmpty(downloadUrl))
+            {
+                downloadUrl = fallbackUrl;
             }
 
             if (latestVersion > CurrentVersion)
@@ -317,7 +329,7 @@ public static class UpdateManager
                 await Task.Delay(400);
 
                 // Seamless handoff: PowerShell script terminates old instance, overwrites the exe, and starts the new one
-                ExecuteHandoffAndRestart(tempFile, Application.ExecutablePath, form);
+                ExecuteHandoffAndRestart(tempFile, Program.GetUserExecutablePath(), form);
             }
             catch (OperationCanceledException)
             {
@@ -346,7 +358,8 @@ public static class UpdateManager
         try
         {
             int currentPid = Environment.ProcessId;
-            string targetExePath = Environment.ProcessPath ?? currentExePath;
+            string targetExePath = Program.GetUserExecutablePath();
+            if (string.IsNullOrEmpty(targetExePath)) targetExePath = currentExePath;
 
             // Robust handoff script in PowerShell:
             // 1. Force-stops current process ID so Windows immediately frees the file lock on CleanTB.exe

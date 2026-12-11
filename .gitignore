@@ -20,8 +20,10 @@ crash.log
 
 ## Built release binaries in root (keep repository lean)
 /CleanTB.exe
+/CleanTB-Portable.exe
 /CleanTB-Setup.exe
 /CleanTB-Portable.zip
+PortableBootstrapper/build/
 *.msix
 *.pfx
 msix_staging/

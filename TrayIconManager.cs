@@ -26,6 +26,7 @@ public class TrayIconManager : IDisposable
     private readonly TaskbarBatteryOverlay _batteryOverlay;
 
     private bool _cachedScheduledTaskEnabled;
+    private bool _autoPawnIoAttempted;
     private System.Windows.Forms.Timer? _autoUpdateTimer;
     private System.Windows.Forms.Timer? _tapRetryTimer;
     private int _tapRetryAttempts;
@@ -125,6 +126,14 @@ public class TrayIconManager : IDisposable
                 }
             };
             _tapRetryTimer.Start();
+        }
+
+        if (_config.NeedsElevationForTemps &&
+            ThermalMonitor.IsRunningAsAdministrator() &&
+            !ThermalMonitor.IsPawnIoInstalled() &&
+            _hardwareMonitor.ThermalStatus != ThermalAccessStatus.ExternalBridge)
+        {
+            _ = AutoInstallEmbeddedPawnIoOnStartupAsync();
         }
 
         if (_config.AutoCheckUpdates)
@@ -381,10 +390,11 @@ public class TrayIconManager : IDisposable
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
+            string exePath = Program.GetUserExecutablePath();
 
             if (enable)
             {
-                if (ThermalMonitor.IsRunningAsAdministrator() && CreateOrUpdateScheduledTask(Application.ExecutablePath))
+                if (ThermalMonitor.IsRunningAsAdministrator() && CreateOrUpdateScheduledTask(exePath))
                 {
                     key?.DeleteValue("CleanTB", false);
                     _cachedScheduledTaskEnabled = true;
@@ -393,7 +403,7 @@ public class TrayIconManager : IDisposable
 
                 DeleteScheduledTask();
                 _cachedScheduledTaskEnabled = false;
-                key?.SetValue("CleanTB", $"\"{Application.ExecutablePath}\"");
+                key?.SetValue("CleanTB", $"\"{exePath}\"");
             }
             else
             {
@@ -412,25 +422,26 @@ public class TrayIconManager : IDisposable
             bool isAdmin = ThermalMonitor.IsRunningAsAdministrator();
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
             var currentVal = key?.GetValue("CleanTB") as string;
+            string exePath = Program.GetUserExecutablePath();
 
             if (!string.IsNullOrEmpty(currentVal))
             {
-                if (isAdmin && CreateOrUpdateScheduledTask(Application.ExecutablePath))
+                if (isAdmin && CreateOrUpdateScheduledTask(exePath))
                 {
                     key?.DeleteValue("CleanTB", false);
                     _cachedScheduledTaskEnabled = true;
                     return;
                 }
 
-                string expectedVal = $"\"{Application.ExecutablePath}\"";
-                if (!string.Equals(currentVal.Trim('\"'), Application.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+                string expectedVal = $"\"{exePath}\"";
+                if (!string.Equals(currentVal.Trim('\"'), exePath, StringComparison.OrdinalIgnoreCase))
                 {
                     key?.SetValue("CleanTB", expectedVal);
                 }
             }
             else if (isAdmin && _cachedScheduledTaskEnabled)
             {
-                CreateOrUpdateScheduledTask(Application.ExecutablePath);
+                CreateOrUpdateScheduledTask(exePath);
             }
         }
         catch { }
@@ -569,6 +580,25 @@ public class TrayIconManager : IDisposable
         catch { }
     }
 
+    private async Task AutoInstallEmbeddedPawnIoOnStartupAsync()
+    {
+        if (_autoPawnIoAttempted) return;
+        _autoPawnIoAttempted = true;
+
+        await Task.Delay(1200);
+        if (ThermalMonitor.IsPawnIoInstalled() || _hardwareMonitor.ThermalStatus == ThermalAccessStatus.ExternalBridge)
+        {
+            return;
+        }
+
+        if (await TryInstallPawnIoAsync())
+        {
+            _hardwareMonitor.ResetRamSensorProbe();
+            _hardwareMonitor.TriggerRefresh();
+            _flyout.RefreshIfVisible();
+        }
+    }
+
     private async Task HandleDirectSensorLifecycleChangeAsync(bool justEnabled)
     {
         if (!justEnabled) return;
@@ -578,6 +608,17 @@ public class TrayIconManager : IDisposable
         if (_hardwareMonitor.ThermalStatus == ThermalAccessStatus.ExternalBridge)
         {
             return;
+        }
+
+        if (!ThermalMonitor.IsPawnIoInstalled() && ThermalMonitor.IsRunningAsAdministrator())
+        {
+            if (await TryInstallPawnIoAsync())
+            {
+                _hardwareMonitor.ResetRamSensorProbe();
+                _hardwareMonitor.TriggerRefresh();
+                _flyout.RefreshIfVisible();
+                return;
+            }
         }
 
         if (!ThermalMonitor.IsRunningAsAdministrator() || !ThermalMonitor.IsPawnIoInstalled())
@@ -602,7 +643,7 @@ public class TrayIconManager : IDisposable
         {
             var bridgeRes = MessageBox.Show(
                 "CPU/RAM temperatures are currently being read seamlessly via your running background hardware monitor.\n\n" +
-                "Would you also like to set up standalone direct sensors (PawnIO driver + Administrator mode) so CleanTB can read CPU & RAM temperatures independently?",
+                "Would you also like to enable standalone direct sensors (PawnIO driver + Administrator mode) so CleanTB can read CPU & RAM temperatures independently?",
                 "CleanTB Temperature Sensors",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Information
@@ -626,22 +667,6 @@ public class TrayIconManager : IDisposable
             return;
         }
 
-        string driverPrompt = isAdmin
-            ? "CleanTB is running as Administrator, and needs the signed PawnIO driver (~100 KB, modern Defender-safe replacement for WinRing0) to read CPU & DDR4/DDR5 RAM temperatures directly.\n\nDownload and install PawnIO now?"
-            : "GPU temperature works out of the box with zero extra drivers.\n\n" +
-              "To read CPU & DDR4/DDR5 RAM temperatures directly, CleanTB uses the official signed PawnIO driver (modern Defender-safe replacement for WinRing0) together with Administrator privileges.\n\n" +
-              "(Tip: You can also keep CleanTB non-admin by running HWiNFO64, LibreHardwareMonitor, Core Temp, or AIDA64 in the background.)\n\n" +
-              "Download and install the signed PawnIO driver (~100 KB) now?";
-
-        var setupRes = MessageBox.Show(
-            driverPrompt,
-            "CleanTB - Unlock CPU & RAM Temperatures",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Information
-        );
-
-        if (setupRes != DialogResult.Yes) return;
-
         bool installed = await TryInstallPawnIoAsync();
         if (!installed)
         {
@@ -656,6 +681,7 @@ public class TrayIconManager : IDisposable
             }
             else
             {
+                _hardwareMonitor.ResetRamSensorProbe();
                 _hardwareMonitor.TriggerRefresh();
                 _flyout.RefreshIfVisible();
             }
@@ -663,7 +689,7 @@ public class TrayIconManager : IDisposable
         else
         {
             MessageBox.Show(
-                "PawnIO driver installation was not completed. GPU temperature will continue running normally.\n\nYou can retry anytime from the CleanTB settings flyout.",
+                "PawnIO driver setup was not completed. GPU temperature will continue running normally.\n\nYou can retry anytime from the CleanTB settings flyout.",
                 "CleanTB",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information
@@ -673,6 +699,47 @@ public class TrayIconManager : IDisposable
 
     private static async Task<bool> TryInstallPawnIoAsync()
     {
+        // Primary path: Install directly from embedded signed PawnIO_setup.exe (no prompts, no internet download required)
+        try
+        {
+            using var resStream = typeof(TrayIconManager).Assembly.GetManifestResourceStream("CleanTB.PawnIO_setup.exe");
+            if (resStream != null)
+            {
+                Directory.CreateDirectory(Program.AppDataDir);
+                string tempExe = Path.Combine(Program.AppDataDir, "PawnIO_setup.exe");
+                using (var fs = new FileStream(tempExe, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    await resStream.CopyToAsync(fs);
+                }
+
+                try
+                {
+                    bool isAdmin = ThermalMonitor.IsRunningAsAdministrator();
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = tempExe,
+                        Arguments = "-install -silent",
+                        UseShellExecute = !isAdmin,
+                        Verb = isAdmin ? "" : "runas",
+                        CreateNoWindow = true,
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    };
+                    using var proc = Process.Start(psi);
+                    if (proc != null)
+                    {
+                        await proc.WaitForExitAsync();
+                    }
+                    if (ThermalMonitor.IsPawnIoInstalled()) return true;
+                }
+                finally
+                {
+                    try { File.Delete(tempExe); } catch { }
+                }
+            }
+        }
+        catch { }
+
+        // Fallback 1: winget
         try
         {
             using var wg = Process.Start(new ProcessStartInfo
@@ -691,6 +758,7 @@ public class TrayIconManager : IDisposable
         }
         catch { }
 
+        // Fallback 2: Download official PawnIO_setup.exe from GitHub releases
         try
         {
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
@@ -722,7 +790,8 @@ public class TrayIconManager : IDisposable
 
             if (string.IsNullOrEmpty(setupUrl)) return false;
 
-            string tempExe = Path.Combine(Path.GetTempPath(), "PawnIO_setup.exe");
+            Directory.CreateDirectory(Program.AppDataDir);
+            string tempExe = Path.Combine(Program.AppDataDir, "PawnIO_setup.exe");
             byte[] installerBytes = await client.GetByteArrayAsync(setupUrl);
             await File.WriteAllBytesAsync(tempExe, installerBytes);
 
@@ -731,8 +800,10 @@ public class TrayIconManager : IDisposable
                 using var proc = Process.Start(new ProcessStartInfo
                 {
                     FileName = tempExe,
+                    Arguments = "-install -silent",
                     UseShellExecute = true,
-                    Verb = "runas"
+                    Verb = "runas",
+                    WindowStyle = ProcessWindowStyle.Hidden
                 });
                 if (proc != null)
                 {

@@ -749,9 +749,9 @@ public sealed class FluentFlyoutForm : Form
         {
             ThermalAccessStatus.DirectPawnIo => ("✓ Direct Sensors Active", false, true),
             ThermalAccessStatus.ExternalBridge => ("✓ Background Monitor", true, true),
-            ThermalAccessStatus.NeedsPawnIo => ("Setup PawnIO Driver...", true, false),
-            ThermalAccessStatus.NeedsAdmin => ("Unlock (Admin)...", true, false),
-            _ => ("Setup Sensors...", true, false)
+            ThermalAccessStatus.NeedsPawnIo => ("Enable Direct Sensors", true, false),
+            ThermalAccessStatus.NeedsAdmin => ("Unlock (Admin)", true, false),
+            _ => ("Enable Direct Sensors", true, false)
         };
         float statusW = Sf(148);
         var statusRect = new RectangleF(pad + cardPad + contentW - statusW, hy + Sf(1), statusW, Sf(18));

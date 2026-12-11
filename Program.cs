@@ -12,6 +12,31 @@ namespace CleanTB;
 
 static class Program
 {
+    internal static string AppDataDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "CleanTB"
+    );
+
+    internal static string GetUserExecutablePath()
+    {
+        string? portableExe = Environment.GetEnvironmentVariable("CLEANTB_LAUNCH_EXE");
+        if (!string.IsNullOrWhiteSpace(portableExe) && File.Exists(portableExe))
+        {
+            return portableExe;
+        }
+        return Environment.ProcessPath ?? Application.ExecutablePath;
+    }
+
+    private static void WriteCrashLog(string text)
+    {
+        try
+        {
+            Directory.CreateDirectory(AppDataDir);
+            File.WriteAllText(Path.Combine(AppDataDir, "crash.log"), text);
+        }
+        catch { }
+    }
+
     private const string SingleInstanceMutexName = "CleanTB_SingleInstanceMutex_7B8A9C";
     private static Mutex? _singleInstanceMutex;
 
@@ -68,11 +93,7 @@ static class Program
         }
         catch (Exception ex)
         {
-            try
-            {
-                File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "crash.log"), ex.ToString());
-            }
-            catch { }
+            WriteCrashLog(ex.ToString());
         }
     }
 
@@ -143,19 +164,11 @@ static class Program
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             AppDomain.CurrentDomain.UnhandledException += (s, e) =>
             {
-                try
-                {
-                    File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "crash.log"), e.ExceptionObject?.ToString() ?? "Unknown UnhandledException");
-                }
-                catch { }
+                WriteCrashLog(e.ExceptionObject?.ToString() ?? "Unknown UnhandledException");
             };
             Application.ThreadException += (s, e) =>
             {
-                try
-                {
-                    File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "crash.log"), e.Exception.ToString());
-                }
-                catch { }
+                WriteCrashLog(e.Exception.ToString());
             };
 
             ApplicationConfiguration.Initialize();
@@ -196,11 +209,7 @@ static class Program
         }
         catch (Exception ex)
         {
-            try
-            {
-                File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "crash.log"), ex.ToString());
-            }
-            catch { }
+            WriteCrashLog(ex.ToString());
         }
     }
 
