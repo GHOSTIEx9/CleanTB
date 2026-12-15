@@ -199,6 +199,7 @@ public class HardwareMonitor : IDisposable
     public event Action<HardwareStats>? StatsUpdated;
 
     public void ResetRamSensorProbe() => _thermalMonitor.ResetRamSensorProbe();
+    public void ResetAllSensorProbes() => _thermalMonitor.ResetAllSensorProbes();
 
     public void TriggerRefresh()
     {

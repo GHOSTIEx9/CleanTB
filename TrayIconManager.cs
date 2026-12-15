@@ -130,7 +130,7 @@ public class TrayIconManager : IDisposable
 
         if (_config.NeedsElevationForTemps &&
             ThermalMonitor.IsRunningAsAdministrator() &&
-            !ThermalMonitor.IsPawnIoInstalled() &&
+            (!ThermalMonitor.IsPawnIoInstalled() || !ThermalMonitor.IsPawnIoVersionSupported() || !ThermalMonitor.EnsurePawnIoDriverRunning()) &&
             _hardwareMonitor.ThermalStatus != ThermalAccessStatus.ExternalBridge)
         {
             _ = AutoInstallEmbeddedPawnIoOnStartupAsync();
@@ -585,15 +585,19 @@ public class TrayIconManager : IDisposable
         if (_autoPawnIoAttempted) return;
         _autoPawnIoAttempted = true;
 
-        await Task.Delay(1200);
-        if (ThermalMonitor.IsPawnIoInstalled() || _hardwareMonitor.ThermalStatus == ThermalAccessStatus.ExternalBridge)
+        await Task.Delay(250);
+        if ((ThermalMonitor.IsPawnIoInstalled() && ThermalMonitor.IsPawnIoVersionSupported() && ThermalMonitor.EnsurePawnIoDriverRunning()) ||
+            _hardwareMonitor.ThermalStatus == ThermalAccessStatus.ExternalBridge)
         {
+            _hardwareMonitor.ResetAllSensorProbes();
+            _hardwareMonitor.TriggerRefresh();
+            _flyout.RefreshIfVisible();
             return;
         }
 
         if (await TryInstallPawnIoAsync())
         {
-            _hardwareMonitor.ResetRamSensorProbe();
+            _hardwareMonitor.ResetAllSensorProbes();
             _hardwareMonitor.TriggerRefresh();
             _flyout.RefreshIfVisible();
         }
@@ -610,18 +614,19 @@ public class TrayIconManager : IDisposable
             return;
         }
 
-        if (!ThermalMonitor.IsPawnIoInstalled() && ThermalMonitor.IsRunningAsAdministrator())
+        if (ThermalMonitor.IsRunningAsAdministrator() &&
+            (!ThermalMonitor.IsPawnIoInstalled() || !ThermalMonitor.IsPawnIoVersionSupported() || !ThermalMonitor.EnsurePawnIoDriverRunning()))
         {
             if (await TryInstallPawnIoAsync())
             {
-                _hardwareMonitor.ResetRamSensorProbe();
+                _hardwareMonitor.ResetAllSensorProbes();
                 _hardwareMonitor.TriggerRefresh();
                 _flyout.RefreshIfVisible();
                 return;
             }
         }
 
-        if (!ThermalMonitor.IsRunningAsAdministrator() || !ThermalMonitor.IsPawnIoInstalled())
+        if (!ThermalMonitor.IsRunningAsAdministrator() || !ThermalMonitor.IsPawnIoInstalled() || !ThermalMonitor.IsPawnIoVersionSupported())
         {
             await HandleTempStatusClickAsync();
         }
@@ -630,10 +635,13 @@ public class TrayIconManager : IDisposable
     private async Task HandleTempStatusClickAsync()
     {
         bool isAdmin = ThermalMonitor.IsRunningAsAdministrator();
-        bool hasPawnIo = ThermalMonitor.IsPawnIoInstalled();
+        bool hasValidPawnIo = ThermalMonitor.IsPawnIoInstalled() && ThermalMonitor.IsPawnIoVersionSupported();
 
-        if (isAdmin && hasPawnIo)
+        if (isAdmin && hasValidPawnIo && ThermalMonitor.EnsurePawnIoDriverRunning())
         {
+            _hardwareMonitor.ResetAllSensorProbes();
+            _hardwareMonitor.TriggerRefresh();
+            _flyout.RefreshIfVisible();
             return;
         }
 
@@ -651,7 +659,7 @@ public class TrayIconManager : IDisposable
             if (bridgeRes != DialogResult.Yes) return;
         }
 
-        if (hasPawnIo && !isAdmin)
+        if (hasValidPawnIo && !isAdmin)
         {
             var res = MessageBox.Show(
                 "GPU temperature works in standard mode, while Windows requires Administrator privileges to read CPU & RAM hardware sensors directly.\n\n" +
@@ -670,7 +678,7 @@ public class TrayIconManager : IDisposable
         bool installed = await TryInstallPawnIoAsync();
         if (!installed)
         {
-            installed = ThermalMonitor.IsPawnIoInstalled();
+            installed = ThermalMonitor.IsPawnIoInstalled() && ThermalMonitor.EnsurePawnIoDriverRunning();
         }
 
         if (installed)
@@ -681,7 +689,7 @@ public class TrayIconManager : IDisposable
             }
             else
             {
-                _hardwareMonitor.ResetRamSensorProbe();
+                _hardwareMonitor.ResetAllSensorProbes();
                 _hardwareMonitor.TriggerRefresh();
                 _flyout.RefreshIfVisible();
             }
@@ -689,7 +697,7 @@ public class TrayIconManager : IDisposable
         else
         {
             MessageBox.Show(
-                "PawnIO driver setup was not completed. GPU temperature will continue running normally.\n\nYou can retry anytime from the CleanTB settings flyout.",
+                "PawnIO driver setup was not completed. GPU temperature and Windows Thermal Zone CPU fallback will continue running normally.\n\nYou can retry anytime from the CleanTB settings flyout.",
                 "CleanTB",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information
@@ -697,9 +705,28 @@ public class TrayIconManager : IDisposable
         }
     }
 
+    private static async Task<bool> RunPawnIoSetupExeAsync(string exePath, string arguments, bool isAdmin)
+    {
+        using var proc = Process.Start(new ProcessStartInfo
+        {
+            FileName = exePath,
+            Arguments = arguments,
+            UseShellExecute = !isAdmin,
+            Verb = isAdmin ? "" : "runas",
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden
+        });
+        if (proc != null)
+        {
+            await proc.WaitForExitAsync();
+            return proc.ExitCode == 0;
+        }
+        return false;
+    }
+
     private static async Task<bool> TryInstallPawnIoAsync()
     {
-        // Primary path: Install directly from embedded signed PawnIO_setup.exe (no prompts, no internet download required)
+        // Primary path: Install or repair directly from embedded signed PawnIO_setup.exe (zero downloads, zero prompts)
         try
         {
             using var resStream = typeof(TrayIconManager).Assembly.GetManifestResourceStream("CleanTB.PawnIO_setup.exe");
@@ -715,21 +742,16 @@ public class TrayIconManager : IDisposable
                 try
                 {
                     bool isAdmin = ThermalMonitor.IsRunningAsAdministrator();
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = tempExe,
-                        Arguments = "-install -silent",
-                        UseShellExecute = !isAdmin,
-                        Verb = isAdmin ? "" : "runas",
-                        CreateNoWindow = true,
-                        WindowStyle = ProcessWindowStyle.Hidden
-                    };
-                    using var proc = Process.Start(psi);
-                    if (proc != null)
-                    {
-                        await proc.WaitForExitAsync();
-                    }
-                    if (ThermalMonitor.IsPawnIoInstalled()) return true;
+                    await RunPawnIoSetupExeAsync(tempExe, "-install -silent", isAdmin);
+                    if (ThermalMonitor.IsPawnIoInstalled() && (!isAdmin || ThermalMonitor.EnsurePawnIoDriverRunning()))
+                        return true;
+
+                    // Repair path: if an older/broken PawnIO install prevented clean start, uninstall & reinstall
+                    await RunPawnIoSetupExeAsync(tempExe, "-uninstall -silent", isAdmin);
+                    await Task.Delay(300);
+                    await RunPawnIoSetupExeAsync(tempExe, "-install -silent", isAdmin);
+                    if (ThermalMonitor.IsPawnIoInstalled() && (!isAdmin || ThermalMonitor.EnsurePawnIoDriverRunning()))
+                        return true;
                 }
                 finally
                 {

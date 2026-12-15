@@ -22,7 +22,7 @@ public static class UpdateManager
         get
         {
             var ver = Assembly.GetExecutingAssembly().GetName().Version;
-            return ver != null ? new Version(ver.Major, ver.Minor, Math.Max(0, ver.Build)) : new Version(1, 0, 9);
+            return ver != null ? new Version(ver.Major, ver.Minor, Math.Max(0, ver.Build)) : new Version(1, 0, 10);
         }
     }
 
@@ -100,7 +100,6 @@ public static class UpdateManager
             bool isPortable = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLEANTB_LAUNCH_EXE"));
             string desiredAsset = isPortable ? "CleanTB-Portable.exe" : "CleanTB.exe";
             string downloadUrl = "";
-            string fallbackUrl = "";
             if (root.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
             {
                 foreach (var asset in assetsProp.EnumerateArray())
@@ -114,16 +113,8 @@ public static class UpdateManager
                             downloadUrl = urlProp.GetString() ?? "";
                             break;
                         }
-                        if (string.Equals(assetName, "CleanTB.exe", StringComparison.OrdinalIgnoreCase))
-                        {
-                            fallbackUrl = urlProp.GetString() ?? "";
-                        }
                     }
                 }
-            }
-            if (string.IsNullOrEmpty(downloadUrl))
-            {
-                downloadUrl = fallbackUrl;
             }
 
             if (latestVersion > CurrentVersion)

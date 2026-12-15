@@ -749,6 +749,7 @@ public sealed class FluentFlyoutForm : Form
         {
             ThermalAccessStatus.DirectPawnIo => ("✓ Direct Sensors Active", false, true),
             ThermalAccessStatus.ExternalBridge => ("✓ Background Monitor", true, true),
+            ThermalAccessStatus.OsThermalZone => ("✓ OS Thermal Sensor", true, true),
             ThermalAccessStatus.NeedsPawnIo => ("Enable Direct Sensors", true, false),
             ThermalAccessStatus.NeedsAdmin => ("Unlock (Admin)", true, false),
             _ => ("Enable Direct Sensors", true, false)

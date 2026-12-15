@@ -21,6 +21,7 @@ public enum ThermalAccessStatus
 {
     DirectPawnIo,
     ExternalBridge,
+    OsThermalZone,
     NeedsPawnIo,
     NeedsAdmin,
     NeedsPawnIoAndAdmin
@@ -44,6 +45,17 @@ public sealed class ThermalMonitor : IDisposable
     private bool _cpuSensorFound;
     private int _lhmRetryCount;
     private DateTime _lastLhmInitUtc = DateTime.MinValue;
+    private DateTime _lastSlowCpuRetryUtc = DateTime.MinValue;
+
+    // Native PDH Thermal Zone fallback (works across laptops, PCs & handhelds even if MSR/PawnIO is blocked)
+    private IntPtr _hTzQuery = IntPtr.Zero;
+    private IntPtr _hTzCounter = IntPtr.Zero;
+    private bool _tzInitialized;
+    private bool _tzUnavailable;
+    private IntPtr _tzPdhBuffer = IntPtr.Zero;
+    private uint _tzPdhBufferSize = 0;
+    private DateTime _lastAcpiWmiUtc = DateTime.MinValue;
+    private int? _cachedAcpiWmiTempC;
 
     // Reusable unmanaged buffers to prevent per-second native heap allocations
     private IntPtr _d3dAdaptersPtr = IntPtr.Zero;
@@ -211,6 +223,106 @@ public sealed class ThermalMonitor : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
 
+    // --- Native PawnIO Device & Service Control Manager (SCM) ---
+    private const uint GENERIC_READ = 0x80000000;
+    private const uint GENERIC_WRITE = 0x40000000;
+    private const uint FILE_SHARE_READ_WRITE = 0x00000003;
+    private const uint OPEN_EXISTING = 3;
+    private const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
+    private static readonly IntPtr INVALID_HANDLE_VALUE = new(-1);
+
+    private const uint SC_MANAGER_CONNECT = 0x0001;
+    private const uint SERVICE_QUERY_STATUS = 0x0004;
+    private const uint SERVICE_START = 0x0010;
+    private const int SC_STATUS_PROCESS_INFO = 0;
+    private const uint SERVICE_RUNNING = 0x00000004;
+    private const uint SERVICE_STOPPED = 0x00000001;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SERVICE_STATUS_PROCESS
+    {
+        public uint dwServiceType;
+        public uint dwCurrentState;
+        public uint dwControlsAccepted;
+        public uint dwWin32ExitCode;
+        public uint dwServiceSpecificExitCode;
+        public uint dwCheckPoint;
+        public uint dwWaitHint;
+        public uint dwProcessId;
+        public uint dwServiceFlags;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile
+    );
+
+    [DllImport("advapi32.dll", EntryPoint = "OpenSCManagerW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenSCManagerW(string? lpMachineName, string? lpDatabaseName, uint dwDesiredAccess);
+
+    [DllImport("advapi32.dll", EntryPoint = "OpenServiceW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenServiceW(IntPtr hSCManager, string lpServiceName, uint dwDesiredAccess);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool QueryServiceStatusEx(
+        IntPtr hService,
+        int infoLevel,
+        out SERVICE_STATUS_PROCESS lpBuffer,
+        uint cbBufSize,
+        out uint pcbBytesNeeded
+    );
+
+    [DllImport("advapi32.dll", EntryPoint = "StartServiceW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool StartServiceW(IntPtr hService, uint dwNumServiceArgs, IntPtr lpServiceArgVectors);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool CloseServiceHandle(IntPtr hSCObject);
+
+    // --- Native PDH Thermal Zone Query ---
+    private const uint PDH_FMT_DOUBLE = 0x00000200;
+    private const uint PDH_MORE_DATA = 0x800007D2;
+
+    [DllImport("pdh.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern int PdhOpenQuery(string? szDataSource, IntPtr dwUserData, out IntPtr phQuery);
+
+    [DllImport("pdh.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern int PdhAddEnglishCounterW(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+
+    [DllImport("pdh.dll", SetLastError = true)]
+    private static extern int PdhCollectQueryData(IntPtr hQuery);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PDH_FMT_COUNTERVALUE_DOUBLE
+    {
+        public uint CStatus;
+        public double doubleValue;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PDH_FMT_COUNTERVALUE_ITEM_DOUBLE
+    {
+        public IntPtr szName;
+        public PDH_FMT_COUNTERVALUE_DOUBLE TaggedValue;
+    }
+
+    [DllImport("pdh.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern int PdhGetFormattedCounterArrayW(
+        IntPtr hCounter,
+        uint dwFormat,
+        ref uint lpdwBufferSize,
+        ref uint lpdwItemCount,
+        IntPtr lpItemBuffer
+    );
+
+    [DllImport("pdh.dll", SetLastError = true)]
+    private static extern int PdhCloseQuery(IntPtr hQuery);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct MEMORY_BASIC_INFORMATION
     {
@@ -279,12 +391,42 @@ public sealed class ThermalMonitor : IDisposable
         }
     }
 
+    public static Version? GetInstalledPawnIoVersion()
+    {
+        try
+        {
+            using var hklm64 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var key64 = hklm64.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO", false);
+            if (Version.TryParse(key64?.GetValue("DisplayVersion") as string, out var v64))
+                return v64;
+        }
+        catch { }
+
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO", false);
+            if (Version.TryParse(key?.GetValue("DisplayVersion") as string, out var v))
+                return v;
+        }
+        catch { }
+
+        return null;
+    }
+
     public static bool IsPawnIoInstalled()
     {
         try
         {
-            if (LibreHardwareMonitor.PawnIo.PawnIo.IsInstalled)
+            if (GetInstalledPawnIoVersion() is Version v && v.Major >= 2)
                 return true;
+        }
+        catch { }
+
+        try
+        {
+            using var hklm64 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var svc = hklm64.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\PawnIO", false);
+            if (svc != null) return true;
         }
         catch { }
 
@@ -299,10 +441,84 @@ public sealed class ThermalMonitor : IDisposable
         }
     }
 
+    public static bool IsPawnIoVersionSupported()
+    {
+        var ver = GetInstalledPawnIoVersion();
+        return ver != null && ver.Major >= 2;
+    }
+
+    public static bool IsPawnIoDeviceAccessible()
+    {
+        IntPtr h = INVALID_HANDLE_VALUE;
+        try
+        {
+            h = CreateFileW(
+                @"\\?\GLOBALROOT\Device\PawnIO",
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ_WRITE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                IntPtr.Zero);
+            return h != IntPtr.Zero && h != INVALID_HANDLE_VALUE;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (h != IntPtr.Zero && h != INVALID_HANDLE_VALUE)
+            {
+                try { CloseHandle(h); } catch { }
+            }
+        }
+    }
+
+    public static bool EnsurePawnIoDriverRunning()
+    {
+        if (IsPawnIoDeviceAccessible()) return true;
+        if (!IsRunningAsAdministrator()) return false;
+
+        IntPtr hScm = IntPtr.Zero;
+        IntPtr hSvc = IntPtr.Zero;
+        try
+        {
+            hScm = OpenSCManagerW(null, null, SC_MANAGER_CONNECT);
+            if (hScm == IntPtr.Zero) return false;
+
+            hSvc = OpenServiceW(hScm, "PawnIO", SERVICE_QUERY_STATUS | SERVICE_START);
+            if (hSvc == IntPtr.Zero) return false;
+
+            if (QueryServiceStatusEx(hSvc, SC_STATUS_PROCESS_INFO, out var status, (uint)Marshal.SizeOf<SERVICE_STATUS_PROCESS>(), out _))
+            {
+                if (status.dwCurrentState == SERVICE_STOPPED)
+                {
+                    StartServiceW(hSvc, 0, IntPtr.Zero);
+                }
+            }
+
+            // Wait up to 2.5s for PawnIO driver to enter RUNNING and expose \\.\Device\PawnIO
+            for (int i = 0; i < 25; i++)
+            {
+                if (IsPawnIoDeviceAccessible()) return true;
+                System.Threading.Thread.Sleep(100);
+            }
+        }
+        catch { }
+        finally
+        {
+            if (hSvc != IntPtr.Zero) CloseServiceHandle(hSvc);
+            if (hScm != IntPtr.Zero) CloseServiceHandle(hScm);
+        }
+
+        return IsPawnIoDeviceAccessible();
+    }
+
     private static ThermalAccessStatus DetermineBaseStatus()
     {
         bool isAdmin = IsRunningAsAdministrator();
-        bool hasPawnIo = IsPawnIoInstalled();
+        bool hasPawnIo = IsPawnIoInstalled() && IsPawnIoVersionSupported();
         if (isAdmin && hasPawnIo) return ThermalAccessStatus.DirectPawnIo;
         if (isAdmin) return ThermalAccessStatus.NeedsPawnIo;
         if (hasPawnIo) return ThermalAccessStatus.NeedsAdmin;
@@ -321,9 +537,10 @@ public sealed class ThermalMonitor : IDisposable
 
             bool isAdmin = IsRunningAsAdministrator();
             bool hasPawnIo = IsPawnIoInstalled();
+            bool pawnIoReady = isAdmin && hasPawnIo && EnsurePawnIoDriverRunning();
 
             // 1. Direct Kernel Sensors via LibreHardwareMonitorLib + RAMSPDToolkit + PawnIO
-            if ((wantCpu || wantRam) && isAdmin && hasPawnIo)
+            if ((wantCpu || wantRam) && pawnIoReady)
             {
                 bool needLhm = wantCpu || (wantRam && !_ramNoSensorConfirmed);
                 if (needLhm)
@@ -358,20 +575,33 @@ public sealed class ThermalMonitor : IDisposable
                 TryReadExternalBridges(needCpu, needRam, needGpu, ref cpuTemp, ref ramTemp, ref gpuTemp, out bridgeProvidedCpuOrRam);
             }
 
-            // 4. Native Vendor User-Mode Fallbacks for GPU (only if D3DKMT did not find sleeping discrete GPU)
+            // 4. Universal Windows Thermal Zone / ACPI CPU Temperature Fallback
+            // Works on laptops (HP/Dell/Lenovo/ASUS), desktops & handheld PCs even if PawnIO/MSR is blocked by HVCI/BIOS
+            bool osThermalProvidedCpu = false;
+            if (wantCpu && !cpuTemp.HasValue)
+            {
+                cpuTemp = SampleCpuTempThermalZone(isAdmin);
+                osThermalProvidedCpu = cpuTemp.HasValue;
+            }
+
+            // 5. Native Vendor User-Mode Fallbacks for GPU (only if D3DKMT did not find sleeping discrete GPU)
             if (wantGpu && !gpuTemp.HasValue && !dGPUAsleepInD3Cold)
             {
                 gpuTemp = SampleGpuTempNvApi() ?? SampleGpuTempAdl2();
             }
 
             // Update diagnostic status cleanly for the tray UI
-            if (isAdmin && hasPawnIo)
+            if (pawnIoReady)
             {
                 Status = ThermalAccessStatus.DirectPawnIo;
             }
             else if (bridgeProvidedCpuOrRam)
             {
                 Status = ThermalAccessStatus.ExternalBridge;
+            }
+            else if (osThermalProvidedCpu)
+            {
+                Status = ThermalAccessStatus.OsThermalZone;
             }
             else if (isAdmin)
             {
@@ -395,6 +625,22 @@ public sealed class ThermalMonitor : IDisposable
             _directSpdSensors.Clear();
             _ramSampleCounter = 0;
             _cachedLhmRamTempC = null;
+        }
+    }
+
+    public void ResetAllSensorProbes()
+    {
+        lock (_lock)
+        {
+            ReleaseLhmEngine();
+            _ramNoSensorConfirmed = false;
+            _cpuSensorFound = false;
+            _lhmRetryCount = 0;
+            _lastSlowCpuRetryUtc = DateTime.MinValue;
+            _cachedLhmRamTempC = null;
+            _ramSampleCounter = 0;
+            _directSpdProbed = false;
+            _directSpdSensors.Clear();
         }
     }
 
@@ -483,7 +729,8 @@ public sealed class ThermalMonitor : IDisposable
                             packageTemp = val;
                         }
                         else if (name.Contains("Tctl/Tdie", StringComparison.OrdinalIgnoreCase) ||
-                                 name.Contains("Tdie", StringComparison.OrdinalIgnoreCase))
+                                 name.Contains("Tdie", StringComparison.OrdinalIgnoreCase) ||
+                                 name.Contains("Tctl", StringComparison.OrdinalIgnoreCase))
                         {
                             if (!tctlTemp.HasValue || val > tctlTemp.Value) tctlTemp = val;
                         }
@@ -535,21 +782,25 @@ public sealed class ThermalMonitor : IDisposable
                 _cpuSensorFound = true;
                 cpuTemp = (int)Math.Round(chosenCpu.Value);
             }
-            else if (wantCpu && !_cpuSensorFound && _lhmRetryCount < 4 && (DateTime.UtcNow - _lastLhmInitUtc).TotalSeconds >= 4)
+            else if (wantCpu && !_cpuSensorFound)
             {
-                // Cold Windows boot race: PawnIO kernel driver or CPU telemetry may still be starting.
-                // Release and retry cleanly so CPU temperature recovers automatically without menu toggles.
-                _lhmRetryCount++;
-                ReleaseLhmEngine();
-                return;
+                bool quickRetry = _lhmRetryCount < 6 && (DateTime.UtcNow - _lastLhmInitUtc).TotalSeconds >= 3;
+                bool slowRetry = _lhmRetryCount >= 6 && (DateTime.UtcNow - _lastSlowCpuRetryUtc).TotalSeconds >= 30;
+                if (quickRetry || slowRetry)
+                {
+                    _lhmRetryCount++;
+                    _lastSlowCpuRetryUtc = DateTime.UtcNow;
+                    ReleaseLhmEngine();
+                    return;
+                }
             }
 
             if (pollRamThisTick)
             {
                 _cachedLhmRamTempC = maxRamTemp.HasValue ? (int)Math.Round(maxRamTemp.Value) : null;
 
-                // If RAM modules lack a readable thermal sensor (e.g. budget DDR4 or locked SMBus),
-                // release LHM after its retry window when CPU temp is off so idle RAM returns to ~5 MB.
+                // If RAM modules lack a readable thermal sensor (e.g. soldered laptop LPDDR or locked SMBus),
+                // release MemoryGroup so LHM CPU sensors stay clean and idle RAM returns to minimal footprint.
                 if (!maxRamTemp.HasValue && _ramSampleCounter >= 8)
                 {
                     _ramNoSensorConfirmed = true;
@@ -557,6 +808,11 @@ public sealed class ThermalMonitor : IDisposable
                     {
                         ReleaseLhmEngine();
                         return;
+                    }
+                    else if (_lhmComputer != null && _lhmMemoryEnabled)
+                    {
+                        _lhmMemoryEnabled = false;
+                        try { _lhmComputer.IsMemoryEnabled = false; } catch { }
                     }
                 }
             }
@@ -627,6 +883,160 @@ public sealed class ThermalMonitor : IDisposable
                 if (!maxRamTemp.HasValue || val > maxRamTemp.Value) maxRamTemp = val;
             }
         }
+    }
+
+    private int? SampleCpuTempThermalZone(bool isAdmin)
+    {
+        int? pdhTemp = SampleCpuTempPdhThermalZone();
+        if (pdhTemp.HasValue) return pdhTemp;
+
+        if (!isAdmin) return null;
+
+        DateTime now = DateTime.UtcNow;
+        if ((now - _lastAcpiWmiUtc).TotalSeconds < 2)
+        {
+            return _cachedAcpiWmiTempC;
+        }
+        _lastAcpiWmiUtc = now;
+
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT InstanceName, CurrentTemperature FROM MSAcpi_ThermalZoneTemperature");
+            using var results = searcher.Get();
+            double? preferred = null;
+            double? fallback = null;
+
+            foreach (ManagementObject obj in results)
+            {
+                if (obj["CurrentTemperature"] == null) continue;
+                uint raw = Convert.ToUInt32(obj["CurrentTemperature"], CultureInfo.InvariantCulture);
+                double tempC = raw / 10.0 - 273.15;
+                if (tempC < 15.0 || tempC > 125.0) continue;
+
+                string name = obj["InstanceName"]?.ToString() ?? "";
+                if (IsPreferredCpuZoneName(name))
+                {
+                    if (!preferred.HasValue || tempC > preferred.Value) preferred = tempC;
+                }
+                else if (!IsLowPriorityZoneName(name))
+                {
+                    if (!fallback.HasValue || tempC > fallback.Value) fallback = tempC;
+                }
+            }
+
+            double? chosen = preferred ?? fallback;
+            _cachedAcpiWmiTempC = chosen.HasValue ? (int)Math.Round(chosen.Value) : null;
+            return _cachedAcpiWmiTempC;
+        }
+        catch
+        {
+            return _cachedAcpiWmiTempC;
+        }
+    }
+
+    private int? SampleCpuTempPdhThermalZone()
+    {
+        if (_tzUnavailable) return null;
+
+        try
+        {
+            if (!_tzInitialized)
+            {
+                if (PdhOpenQuery(null, IntPtr.Zero, out _hTzQuery) == 0)
+                {
+                    if (PdhAddEnglishCounterW(_hTzQuery, @"\Thermal Zone Information(*)\Temperature", IntPtr.Zero, out _hTzCounter) == 0)
+                    {
+                        PdhCollectQueryData(_hTzQuery);
+                        _tzInitialized = true;
+                    }
+                    else
+                    {
+                        PdhCloseQuery(_hTzQuery);
+                        _hTzQuery = IntPtr.Zero;
+                        _tzUnavailable = true;
+                        return null;
+                    }
+                }
+                else
+                {
+                    _tzUnavailable = true;
+                    return null;
+                }
+            }
+
+            if (PdhCollectQueryData(_hTzQuery) != 0) return null;
+
+            uint bufferSize = 0;
+            uint itemCount = 0;
+            int status = PdhGetFormattedCounterArrayW(_hTzCounter, PDH_FMT_DOUBLE, ref bufferSize, ref itemCount, IntPtr.Zero);
+            if (status != unchecked((int)PDH_MORE_DATA) || bufferSize == 0) return null;
+
+            if (_tzPdhBuffer == IntPtr.Zero || _tzPdhBufferSize < bufferSize)
+            {
+                if (_tzPdhBuffer != IntPtr.Zero) Marshal.FreeHGlobal(_tzPdhBuffer);
+                _tzPdhBufferSize = bufferSize + 1024;
+                _tzPdhBuffer = Marshal.AllocHGlobal((int)_tzPdhBufferSize);
+            }
+
+            uint actualSize = _tzPdhBufferSize;
+            if (PdhGetFormattedCounterArrayW(_hTzCounter, PDH_FMT_DOUBLE, ref actualSize, ref itemCount, _tzPdhBuffer) != 0)
+                return null;
+
+            double? preferred = null;
+            double? fallback = null;
+            int itemSize = Marshal.SizeOf<PDH_FMT_COUNTERVALUE_ITEM_DOUBLE>();
+
+            for (int i = 0; i < itemCount; i++)
+            {
+                IntPtr itemPtr = IntPtr.Add(_tzPdhBuffer, i * itemSize);
+                var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM_DOUBLE>(itemPtr);
+                if (item.TaggedValue.CStatus != 0) continue;
+
+                double raw = item.TaggedValue.doubleValue;
+                if (raw <= 0) continue;
+                double tempC = raw > 1000.0 ? (raw / 10.0 - 273.15) : (raw - 273.15);
+                if (tempC < 15.0 || tempC > 125.0) continue;
+
+                string name = item.szName != IntPtr.Zero ? (Marshal.PtrToStringUni(item.szName) ?? "") : "";
+                if (IsPreferredCpuZoneName(name))
+                {
+                    if (!preferred.HasValue || tempC > preferred.Value) preferred = tempC;
+                }
+                else if (!IsLowPriorityZoneName(name))
+                {
+                    if (!fallback.HasValue || tempC > fallback.Value) fallback = tempC;
+                }
+            }
+
+            double? chosen = preferred ?? fallback;
+            return chosen.HasValue ? (int)Math.Round(chosen.Value) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsPreferredCpuZoneName(string name)
+    {
+        return name.Contains("cpu", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("pkg", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("soc", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("apu", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("tz00", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("tz01", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("thm", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsLowPriorityZoneName(string name)
+    {
+        return name.Contains("bat", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("chg", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("skin", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("amb", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("wifi", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("wlan", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("nvme", StringComparison.OrdinalIgnoreCase);
     }
 
     private int? SampleGpuTempD3dkmt(out bool discreteAdapterAsleep)
@@ -1404,6 +1814,8 @@ public sealed class ThermalMonitor : IDisposable
             if (_d3dTypePtr != IntPtr.Zero) { Marshal.FreeHGlobal(_d3dTypePtr); _d3dTypePtr = IntPtr.Zero; }
             if (_d3dPerfPtr != IntPtr.Zero) { Marshal.FreeHGlobal(_d3dPerfPtr); _d3dPerfPtr = IntPtr.Zero; }
             if (_nvBufPtr != IntPtr.Zero) { Marshal.FreeHGlobal(_nvBufPtr); _nvBufPtr = IntPtr.Zero; }
+            if (_tzPdhBuffer != IntPtr.Zero) { Marshal.FreeHGlobal(_tzPdhBuffer); _tzPdhBuffer = IntPtr.Zero; _tzPdhBufferSize = 0; }
+            if (_hTzQuery != IntPtr.Zero) { try { PdhCloseQuery(_hTzQuery); } catch { } _hTzQuery = IntPtr.Zero; _hTzCounter = IntPtr.Zero; _tzInitialized = false; }
         }
     }
 
@@ -1420,6 +1832,8 @@ public sealed class ThermalMonitor : IDisposable
             if (_d3dTypePtr != IntPtr.Zero) { Marshal.FreeHGlobal(_d3dTypePtr); _d3dTypePtr = IntPtr.Zero; }
             if (_d3dPerfPtr != IntPtr.Zero) { Marshal.FreeHGlobal(_d3dPerfPtr); _d3dPerfPtr = IntPtr.Zero; }
             if (_nvBufPtr != IntPtr.Zero) { Marshal.FreeHGlobal(_nvBufPtr); _nvBufPtr = IntPtr.Zero; }
+            if (_tzPdhBuffer != IntPtr.Zero) { Marshal.FreeHGlobal(_tzPdhBuffer); _tzPdhBuffer = IntPtr.Zero; _tzPdhBufferSize = 0; }
+            if (_hTzQuery != IntPtr.Zero) { try { PdhCloseQuery(_hTzQuery); } catch { } _hTzQuery = IntPtr.Zero; _hTzCounter = IntPtr.Zero; }
 
             if (_nvAvailable && _nvUnload != null)
             {
