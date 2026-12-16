@@ -80,37 +80,74 @@ public class AppConfig
     // Automatic Update Check
     public bool AutoCheckUpdates { get; set; } = true;
 
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true
+    };
+
     private static readonly string LegacyConfigPath = Path.Combine(
         AppDomain.CurrentDomain.BaseDirectory,
         "config.json"
     );
 
-    private static readonly string ConfigPath = Path.Combine(
+    private static string ConfigDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CleanTB",
-        "config.json"
+        "CleanTB"
     );
+
+    private static string ConfigPath => Path.Combine(ConfigDir, "config.json");
+    private static string BackupConfigPath => Path.Combine(ConfigDir, "config.json.bak");
+
+    private static AppConfig? TryReadConfig(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            string json = File.ReadAllText(path);
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            return JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     public static AppConfig Load()
     {
         try
         {
-            if (File.Exists(ConfigPath))
+            if (TryReadConfig(ConfigPath) is AppConfig primary)
             {
-                string json = File.ReadAllText(ConfigPath);
-                var config = JsonSerializer.Deserialize<AppConfig>(json);
-                if (config != null) return config;
+                return primary;
             }
-            if (File.Exists(LegacyConfigPath))
+
+            if (TryReadConfig(BackupConfigPath) is AppConfig backup)
             {
-                string json = File.ReadAllText(LegacyConfigPath);
-                var config = JsonSerializer.Deserialize<AppConfig>(json);
-                if (config != null)
+                backup.Save();
+                return backup;
+            }
+
+            string? userExeDir = Path.GetDirectoryName(Program.GetUserExecutablePath());
+            if (!string.IsNullOrEmpty(userExeDir))
+            {
+                string nextToUserExe = Path.Combine(userExeDir, "config.json");
+                if (TryReadConfig(nextToUserExe) is AppConfig portableCfg)
                 {
-                    config.Save();
-                    try { File.Delete(LegacyConfigPath); } catch { }
-                    return config;
+                    portableCfg.Save();
+                    try { File.Delete(nextToUserExe); } catch { }
+                    return portableCfg;
                 }
+            }
+
+            if (TryReadConfig(LegacyConfigPath) is AppConfig legacyCfg)
+            {
+                legacyCfg.Save();
+                try { File.Delete(LegacyConfigPath); } catch { }
+                return legacyCfg;
             }
         }
         catch { }
@@ -121,10 +158,25 @@ public class AppConfig
     {
         try
         {
-            string json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-            string? dir = Path.GetDirectoryName(ConfigPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(ConfigPath, json);
+            string dir = ConfigDir;
+            Directory.CreateDirectory(dir);
+            string json = JsonSerializer.Serialize(this, JsonOptions);
+
+            string tmpPath = Path.Combine(dir, $"config.{Environment.ProcessId}.tmp");
+            File.WriteAllText(tmpPath, json);
+
+            // Preserve last known good config as .bak before atomic swap
+            if (File.Exists(ConfigPath))
+            {
+                try { File.Copy(ConfigPath, BackupConfigPath, overwrite: true); } catch { }
+            }
+
+            File.Move(tmpPath, ConfigPath, overwrite: true);
+
+            if (!File.Exists(BackupConfigPath))
+            {
+                try { File.Copy(ConfigPath, BackupConfigPath, overwrite: true); } catch { }
+            }
         }
         catch { }
     }

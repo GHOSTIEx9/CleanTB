@@ -849,10 +849,13 @@ public class TrayIconManager : IDisposable
     {
         try
         {
+            string? portablePath = Program.IsPortableEdition ? Program.ResolvePortableLauncherPath() : null;
+            string extraArg = !string.IsNullOrEmpty(portablePath) ? $" --portable-exe \"{portablePath}\"" : string.Empty;
+
             var startInfo = new ProcessStartInfo
             {
                 FileName = Application.ExecutablePath,
-                Arguments = $"--wait-pid {Environment.ProcessId}",
+                Arguments = $"--wait-pid {Environment.ProcessId}{extraArg}",
                 UseShellExecute = true,
                 Verb = "runas",
                 WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory

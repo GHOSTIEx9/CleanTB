@@ -100,16 +100,32 @@ namespace CleanTB.Portable
             }
 
             string selfExe = Assembly.GetExecutingAssembly().Location;
+            if (string.IsNullOrEmpty(selfExe))
+            {
+                try { selfExe = Process.GetCurrentProcess().MainModule.FileName; } catch { }
+            }
             if (!string.IsNullOrEmpty(selfExe))
             {
                 Environment.SetEnvironmentVariable("CLEANTB_LAUNCH_EXE", selfExe);
+                try
+                {
+                    string appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CleanTB");
+                    Directory.CreateDirectory(appDataDir);
+                    File.WriteAllText(Path.Combine(appDataDir, "portable_launcher.txt"), selfExe);
+                }
+                catch { }
             }
 
             string rawArgs = BuildCommandLineArgs(args);
+            string portableArg = !string.IsNullOrEmpty(selfExe) ? "--portable-exe \"" + selfExe + "\"" : string.Empty;
+            string combinedArgs = string.IsNullOrEmpty(portableArg)
+                ? rawArgs
+                : (string.IsNullOrEmpty(rawArgs) ? portableArg : portableArg + " " + rawArgs);
+
             var psi = new ProcessStartInfo
             {
                 FileName = extractedExe,
-                Arguments = rawArgs,
+                Arguments = combinedArgs,
                 WorkingDirectory = Path.GetDirectoryName(extractedExe) ?? AppDomain.CurrentDomain.BaseDirectory,
                 UseShellExecute = false
             };

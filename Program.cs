@@ -17,12 +17,66 @@ static class Program
         "CleanTB"
     );
 
+    internal static string? PortableLauncherPath { get; private set; }
+
+    internal static bool IsPortableEdition
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(PortableLauncherPath)) return true;
+            if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLEANTB_LAUNCH_EXE"))) return true;
+            try
+            {
+                string? procDirName = Path.GetFileName(Path.GetDirectoryName(Environment.ProcessPath ?? string.Empty));
+                if (!string.IsNullOrEmpty(procDirName) && procDirName.StartsWith("portable_", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+    }
+
+    internal static string? ResolvePortableLauncherPath()
+    {
+        if (!string.IsNullOrWhiteSpace(PortableLauncherPath) && File.Exists(PortableLauncherPath))
+        {
+            return PortableLauncherPath;
+        }
+
+        string? envPath = Environment.GetEnvironmentVariable("CLEANTB_LAUNCH_EXE");
+        if (!string.IsNullOrWhiteSpace(envPath) && File.Exists(envPath))
+        {
+            return envPath;
+        }
+
+        try
+        {
+            string marker = Path.Combine(AppDataDir, "portable_launcher.txt");
+            if (File.Exists(marker))
+            {
+                string saved = File.ReadAllText(marker).Trim();
+                if (!string.IsNullOrWhiteSpace(saved) && File.Exists(saved))
+                {
+                    return saved;
+                }
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
     internal static string GetUserExecutablePath()
     {
-        string? portableExe = Environment.GetEnvironmentVariable("CLEANTB_LAUNCH_EXE");
-        if (!string.IsNullOrWhiteSpace(portableExe) && File.Exists(portableExe))
+        if (IsPortableEdition)
         {
-            return portableExe;
+            string? resolved = ResolvePortableLauncherPath();
+            if (!string.IsNullOrEmpty(resolved))
+            {
+                return resolved;
+            }
         }
         return Environment.ProcessPath ?? Application.ExecutablePath;
     }
@@ -47,6 +101,7 @@ static class Program
         try
         {
             TaskbarController.EnsureDesktopStation();
+            ParsePortableLauncherArg(args);
 
             if (TryParseTapWorkerArgs(args, out int parentPid, out string pipeName))
             {
@@ -128,6 +183,34 @@ static class Program
         return false;
     }
 
+    private static void ParsePortableLauncherArg(string[] args)
+    {
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (string.Equals(args[i], "--portable-exe", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(args[i + 1]))
+            {
+                PortableLauncherPath = args[i + 1].Trim('\"');
+                try
+                {
+                    Directory.CreateDirectory(AppDataDir);
+                    File.WriteAllText(Path.Combine(AppDataDir, "portable_launcher.txt"), PortableLauncherPath);
+                }
+                catch { }
+                break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(PortableLauncherPath))
+        {
+            string? envPath = Environment.GetEnvironmentVariable("CLEANTB_LAUNCH_EXE");
+            if (!string.IsNullOrWhiteSpace(envPath))
+            {
+                PortableLauncherPath = envPath;
+            }
+        }
+    }
+
     private static bool TryLaunchElevatedInstance()
     {
         try
@@ -135,10 +218,13 @@ static class Program
             string? exePath = Environment.ProcessPath;
             if (string.IsNullOrEmpty(exePath)) return false;
 
+            string? portablePath = IsPortableEdition ? ResolvePortableLauncherPath() : null;
+            string extraArg = !string.IsNullOrEmpty(portablePath) ? $" --portable-exe \"{portablePath}\"" : string.Empty;
+
             var startInfo = new ProcessStartInfo
             {
                 FileName = exePath,
-                Arguments = $"--wait-pid {Environment.ProcessId} --elevate-attempted",
+                Arguments = $"--wait-pid {Environment.ProcessId} --elevate-attempted{extraArg}",
                 UseShellExecute = true,
                 Verb = "runas",
                 WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory

@@ -22,7 +22,7 @@ public static class UpdateManager
         get
         {
             var ver = Assembly.GetExecutingAssembly().GetName().Version;
-            return ver != null ? new Version(ver.Major, ver.Minor, Math.Max(0, ver.Build)) : new Version(1, 0, 11);
+            return ver != null ? new Version(ver.Major, ver.Minor, Math.Max(0, ver.Build)) : new Version(1, 0, 12);
         }
     }
 
@@ -97,7 +97,7 @@ public static class UpdateManager
                 return;
             }
 
-            bool isPortable = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLEANTB_LAUNCH_EXE"));
+            bool isPortable = Program.IsPortableEdition;
             string desiredAsset = isPortable ? "CleanTB-Portable.exe" : "CleanTB.exe";
             string downloadUrl = "";
             if (root.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
@@ -158,7 +158,8 @@ public static class UpdateManager
 
                 if (result == DialogResult.Yes)
                 {
-                    ShowUpdateProgressDialog(downloadUrl, tagName);
+                    config.Save();
+                    ShowUpdateProgressDialog(config, downloadUrl, tagName, desiredAsset);
                 }
             }
             else
@@ -192,7 +193,7 @@ public static class UpdateManager
         }
     }
 
-    private static void ShowUpdateProgressDialog(string downloadUrl, string tagName)
+    private static void ShowUpdateProgressDialog(AppConfig config, string downloadUrl, string tagName, string desiredAsset)
     {
         var form = new Form
         {
@@ -268,7 +269,7 @@ public static class UpdateManager
                     Directory.CreateDirectory(tempDir);
                 }
 
-                string tempFile = Path.Combine(tempDir, "CleanTB.exe");
+                string tempFile = Path.Combine(tempDir, desiredAsset);
                 if (File.Exists(tempFile))
                 {
                     try { File.Delete(tempFile); } catch { }
@@ -318,6 +319,8 @@ public static class UpdateManager
                 btnCancel.Enabled = false;
 
                 await Task.Delay(400);
+
+                config.Save();
 
                 // Seamless handoff: PowerShell script terminates old instance, overwrites the exe, and starts the new one
                 ExecuteHandoffAndRestart(tempFile, Program.GetUserExecutablePath(), form);
