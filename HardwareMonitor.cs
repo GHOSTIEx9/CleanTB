@@ -169,7 +169,9 @@ public class HardwareMonitor : IDisposable
     private ulong _prevKernelTime;
     private ulong _prevUserTime;
 
-    // Native PDH CPU Utility query (matches Task Manager % Processor Utility)
+    // Native CPU measurement: Windows 11 24H2 KB5058411+ / 25H2 / 26H2 Task Manager uses % Processor Time (GetSystemTimes),
+    // while Windows 10 and pre-24H2 Win11 Task Manager Performance tab uses % Processor Utility.
+    private readonly bool _useProcessorUtility;
     private IntPtr _hCpuQuery = IntPtr.Zero;
     private IntPtr _hCpuCounter = IntPtr.Zero;
     private bool _cpuPdhInitialized = false;
@@ -214,7 +216,7 @@ public class HardwareMonitor : IDisposable
     {
         _config = config;
 
-        // Initialize fallback GetSystemTimes baseline
+        // Initialize GetSystemTimes baseline
         if (GetSystemTimes(out var idle, out var kernel, out var user))
         {
             _prevIdleTime = FileTimeToUInt64(idle);
@@ -222,8 +224,12 @@ public class HardwareMonitor : IDisposable
             _prevUserTime = FileTimeToUInt64(user);
         }
 
-        // Initialize PDH % Processor Utility baseline (matches Windows 10/11 Task Manager CPU %)
-        InitializeCpuPdh();
+        // Match the exact CPU formula Task Manager uses on this Windows build
+        _useProcessorUtility = ShouldUseLegacyProcessorUtility();
+        if (_useProcessorUtility)
+        {
+            InitializeCpuPdh();
+        }
 
         // Initialize Network baseline
         SampleNetworkOctets(_prevNicOctets);
@@ -231,6 +237,32 @@ public class HardwareMonitor : IDisposable
 
         // Poll every 1000ms
         _timer = new System.Threading.Timer(OnTick, null, 500, 1000);
+    }
+
+    private static bool ShouldUseLegacyProcessorUtility()
+    {
+        try
+        {
+            using var hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64);
+            using var key = hklm.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", false);
+            if (key != null)
+            {
+                string? buildStr = key.GetValue("CurrentBuild") as string ?? key.GetValue("CurrentBuildNumber") as string;
+                if (int.TryParse(buildStr, out int build))
+                {
+                    if (build > 26100) return false; // Win11 25H2 / 26H2+ uses % Processor Time across all Task Manager tabs
+                    if (build == 26100)
+                    {
+                        int ubr = key.GetValue("UBR") is int u ? u : 0;
+                        if (ubr >= 4061) return false; // Win11 24H2 KB5058411+
+                    }
+                    return true;
+                }
+            }
+        }
+        catch { }
+
+        return Environment.OSVersion.Version.Build < 26100;
     }
 
     private void InitializeCpuPdh()
@@ -387,7 +419,7 @@ public class HardwareMonitor : IDisposable
 
     private int SampleCpuUsage()
     {
-        if (_cpuPdhInitialized && _hCpuQuery != IntPtr.Zero && _hCpuCounter != IntPtr.Zero)
+        if (_useProcessorUtility && _cpuPdhInitialized && _hCpuQuery != IntPtr.Zero && _hCpuCounter != IntPtr.Zero)
         {
             try
             {

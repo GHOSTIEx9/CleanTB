@@ -37,7 +37,7 @@ Engineered around native Win32 APIs and `ExplorerTAP.dll`, CleanTB delivers crys
 
 ### 📊 Real-Time Taskbar Hardware Stats & Temperatures HUD
 - **Live Network Speed (Task Manager Synced)**: Real-time download and upload speeds via native Win32 `GetIfTable2` hardware NIC filtering (excluding virtual/loopback/tunnel duplicates), formatted in **Kbps / Mbps** to match Task Manager — with a 1-click **`bps` / `B/s`** switcher (`KB/s` / `MB/s`). Optional direction arrows (`▲` / `▼`) or `DN` / `UP` prefixes.
-- **Task Manager-Matched Utilization**: Uses native PDH **`% Processor Utility`** for **CPU %**, rounded physical memory load for **RAM %**, and all-engine per-GPU max aggregation for **GPU %** (covering 3D, Copy, Video Decode/Encode, and Compute).
+- **Task Manager-Matched Utilization**: Automatically matches Windows Task Manager's CPU formula for your OS build (`% Processor Time` via `GetSystemTimes` on Windows 11 24H2 KB5058411+ / 25H2 / 26H2, and `% Processor Utility` on Windows 10 / earlier 11), rounded physical memory load for **RAM %**, and all-engine per-GPU max aggregation for **GPU %** (covering 3D, Copy, Video Decode/Encode, and Compute).
 - **Compact Inline Temperatures (CPU, GPU & DDR3/DDR4/DDR5 RAM)**:
   - Enabled automatically on boot across laptops, desktops, and handheld PCs (GPU works natively; built-in signed `PawnIO` auto-starts and self-repairs on startup without download prompts, with native Windows Thermal Zone / ACPI fallback if hardware MSRs are restricted).
   - Toggle **CPU**, **GPU**, or **RAM** anytime from the flyout — changes persist across reboots and executable updates.
