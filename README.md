@@ -41,7 +41,7 @@ Engineered around native Win32 APIs and `ExplorerTAP.dll`, CleanTB delivers crys
 - **Compact Inline Temperatures (CPU, GPU & DDR3/DDR4/DDR5 RAM)**:
   - Enabled automatically on boot across laptops, desktops, and handheld PCs (GPU works natively; built-in signed `PawnIO` auto-starts and self-repairs on startup without download prompts, with native Windows Thermal Zone / ACPI fallback if hardware MSRs are restricted).
   - Toggle **CPU**, **GPU**, or **RAM** anytime from the flyout — changes persist across reboots and executable updates.
-  - Supports native Windows WDDM (`D3DKMT`) / NVIDIA `NVAPI` / AMD `ADL2` for GPU, built-in signed `PawnIO` (`LibreHardwareMonitorLib` + `RAMSPDToolkit-NDD` with Intel `I801`/SMBus fallback) for CPU & RAM SPD, native PDH/ACPI Windows Thermal Zones, plus automatic zero-config bridges for **HWiNFO64**, **Core Temp**, **AIDA64**, and **LibreHardwareMonitor / OpenHardwareMonitor**.
+  - Supports native Windows WDDM (`D3DKMT`) / NVIDIA `NVAPI` / AMD `ADL2` / Intel iGPU LHM fallback for GPU, built-in signed `PawnIO` (`LibreHardwareMonitorLib` + direct architectural Intel MSR `0x1A2`/`0x1B1`/`0x19C` & AMD SMN + `RAMSPDToolkit-NDD`) for Intel Core / Core Ultra / Core 120U & AMD Zen 1–5 / Ryzen AI + RAM SPD, expanded PDH High-Precision / CIM / ACPI Windows Thermal Zones, plus automatic zero-config bridges for **HWiNFO64**, **Core Temp**, **AIDA64**, and **LibreHardwareMonitor / OpenHardwareMonitor**.
 - **Smart Thermal Warning Accents**: Color-coded degree readouts highlight **Normal** (ice-cyan), **Warm** (amber), and **Hot** (coral-red) component temperatures with per-component thresholds and **°C / °F** switching.
 - **100% Transparent Canvas & Clock-Matched Typography**: Matches Windows 11 `Segoe UI Variable Small` with a subtle 1px drop shadow and full Per-Monitor DPI scaling (100%–200%+).
 - **Interactive**: Double-click the hardware HUD to launch Windows Task Manager (`taskmgr.exe`).
@@ -71,7 +71,7 @@ Engineered around native Win32 APIs and `ExplorerTAP.dll`, CleanTB delivers crys
 - **Black & White CleanTB Logo**: Embedded directly inside the standalone `.exe` for crisp display in both the system tray and flyout header.
 - **Left-Click Tray Icon**: Instantly toggle between **Clear** (Transparent) and **Normal** Windows mode.
 - **Right-Click Tray Icon or HUD**: Opens the draggable Windows 11 Quick-Settings flyout with taskbar modes, live stats & speed units (`bps` / `B/s`), temperatures (`°C` / `°F`), device filters, placement controls, **`Auto Update`** toggle, and **`Updates`** check.
-- **1-Click Updates & Auto-Update Toggle**: Checks GitHub Releases and performs seamless in-place executable replacement and restart, with a dedicated **Auto Update** pill beside **Updates**.
+- **1-Click Delta Updates & Auto-Update Toggle**: Checks GitHub Releases and performs content-defined **delta updates** (`FastCDC` + HTTP Range partial transfers with automatic SHA-256 verification and full-download fallback), downloading only changed blocks instead of re-downloading the entire app every release, with a dedicated **Auto Update** pill beside **Updates**.
 - **Start with Windows**: Automatically enabled on first launch via a battery-safe elevated logon task so CleanTB boots cleanly with full sensor and taskbar support without repeated UAC prompts.
 
 ---

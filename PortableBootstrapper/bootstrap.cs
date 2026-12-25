@@ -14,7 +14,8 @@ namespace CleanTB.Portable
     internal static class Program
     {
         private const string DotNet8DesktopUrl = "https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe";
-        private const uint PayloadMagic = 0x31425443u; // "CTB1"
+        private const uint PayloadMagicV1 = 0x31425443u; // "CTB1"
+        private const uint PayloadMagicV2 = 0x32425443u; // "CTB2"
         private const uint COMPRESS_ALGORITHM_LZMS = 5;
 
         [DllImport("user32.dll")]
@@ -265,10 +266,10 @@ namespace CleanTB.Portable
                 using (var br = new BinaryReader(s))
                 {
                     uint magic = br.ReadUInt32();
-                    if (magic != PayloadMagic) return string.Empty;
+                    if (magic != PayloadMagicV1 && magic != PayloadMagicV2) return string.Empty;
                     uint rawLen = br.ReadUInt32();
                     uint tagVal = br.ReadUInt32();
-                    uint flags = br.ReadUInt32();
+                    uint headerParam = br.ReadUInt32(); // V1: flags, V2: blockCount
 
                     string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                     string rootDir = Path.Combine(localAppData, "CleanTB");
@@ -289,35 +290,72 @@ namespace CleanTB.Portable
 
                     if (needsWrite)
                     {
-                        int compLen = (int)(s.Length - 16);
-                        byte[] compBytes = br.ReadBytes(compLen);
                         byte[] rawBytes;
-
-                        if (flags == 1)
+                        if (magic == PayloadMagicV2)
                         {
                             rawBytes = new byte[rawLen];
-                            IntPtr hDecomp;
-                            if (!CreateDecompressor(COMPRESS_ALGORITHM_LZMS, IntPtr.Zero, out hDecomp))
+                            int writeOffset = 0;
+                            for (uint b = 0; b < headerParam; b++)
                             {
-                                throw new InvalidOperationException("CreateDecompressor failed.");
-                            }
-                            try
-                            {
-                                UIntPtr outSize;
-                                if (!Decompress(hDecomp, compBytes, (UIntPtr)compBytes.Length, rawBytes, (UIntPtr)rawLen, out outSize) ||
-                                    (uint)outSize != rawLen)
+                                uint blockRawLen = br.ReadUInt32();
+                                uint blockCompLen = br.ReadUInt32();
+                                byte[] compBlock = br.ReadBytes((int)blockCompLen);
+                                byte[] outBlock = new byte[blockRawLen];
+
+                                IntPtr hDecomp;
+                                if (!CreateDecompressor(COMPRESS_ALGORITHM_LZMS, IntPtr.Zero, out hDecomp))
                                 {
-                                    throw new InvalidOperationException("LZMS decompression failed.");
+                                    throw new InvalidOperationException("CreateDecompressor failed.");
                                 }
-                            }
-                            finally
-                            {
-                                CloseDecompressor(hDecomp);
+                                try
+                                {
+                                    UIntPtr outSize;
+                                    if (!Decompress(hDecomp, compBlock, (UIntPtr)compBlock.Length, outBlock, (UIntPtr)blockRawLen, out outSize) ||
+                                        (uint)outSize != blockRawLen)
+                                    {
+                                        throw new InvalidOperationException("LZMS block decompression failed.");
+                                    }
+                                }
+                                finally
+                                {
+                                    CloseDecompressor(hDecomp);
+                                }
+
+                                Buffer.BlockCopy(outBlock, 0, rawBytes, writeOffset, (int)blockRawLen);
+                                writeOffset += (int)blockRawLen;
                             }
                         }
                         else
                         {
-                            rawBytes = compBytes;
+                            int compLen = (int)(s.Length - 16);
+                            byte[] compBytes = br.ReadBytes(compLen);
+
+                            if (headerParam == 1)
+                            {
+                                rawBytes = new byte[rawLen];
+                                IntPtr hDecomp;
+                                if (!CreateDecompressor(COMPRESS_ALGORITHM_LZMS, IntPtr.Zero, out hDecomp))
+                                {
+                                    throw new InvalidOperationException("CreateDecompressor failed.");
+                                }
+                                try
+                                {
+                                    UIntPtr outSize;
+                                    if (!Decompress(hDecomp, compBytes, (UIntPtr)compBytes.Length, rawBytes, (UIntPtr)rawLen, out outSize) ||
+                                        (uint)outSize != rawLen)
+                                    {
+                                        throw new InvalidOperationException("LZMS decompression failed.");
+                                    }
+                                }
+                                finally
+                                {
+                                    CloseDecompressor(hDecomp);
+                                }
+                            }
+                            else
+                            {
+                                rawBytes = compBytes;
+                            }
                         }
 
                         File.WriteAllBytes(targetExe, rawBytes);

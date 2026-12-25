@@ -227,6 +227,7 @@ public class TrayIconManager : IDisposable
             {
                 _config.ShowCpuTemp = !_config.ShowCpuTemp;
                 _config.Save();
+                if (_config.ShowCpuTemp) _hardwareMonitor.ResetAllSensorProbes();
                 _hardwareMonitor.TriggerRefresh();
                 _statsOverlay.CheckVisibilityAndRender();
                 _ = HandleDirectSensorLifecycleChangeAsync(justEnabled: _config.ShowCpuTemp);
@@ -244,6 +245,7 @@ public class TrayIconManager : IDisposable
             {
                 _config.ShowGpuTemp = !_config.ShowGpuTemp;
                 _config.Save();
+                if (_config.ShowGpuTemp) _hardwareMonitor.ResetAllSensorProbes();
                 _hardwareMonitor.TriggerRefresh();
                 _statsOverlay.CheckVisibilityAndRender();
             },

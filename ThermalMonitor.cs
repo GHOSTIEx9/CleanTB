@@ -2,12 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 using System.Security.Principal;
 using System.Text;
 using System.Xml.Linq;
 using LibreHardwareMonitor.Hardware;
+using LibreHardwareMonitor.PawnIo;
 using Microsoft.Win32;
 using RAMSPDToolkit.I2CSMBus;
 using RAMSPDToolkit.SPD;
@@ -37,6 +40,8 @@ public sealed class ThermalMonitor : IDisposable
     private bool _lhmInitAttempted;
     private bool _lhmCpuEnabled;
     private bool _lhmMemoryEnabled;
+    private bool _forceCpuOnlyLhm;
+    private string? _lhmLastError;
     private int? _cachedLhmRamTempC;
     private int _ramSampleCounter;
     private readonly List<IThermalSensor> _directSpdSensors = new();
@@ -47,15 +52,35 @@ public sealed class ThermalMonitor : IDisposable
     private DateTime _lastLhmInitUtc = DateTime.MinValue;
     private DateTime _lastSlowCpuRetryUtc = DateTime.MinValue;
 
+    // Direct PawnIO fallbacks for newest Intel (ArrowLake/LunarLake/PantherLake/120U) & AMD Zen (Family 17h/19h/1Ah)
+    private IntelMsr? _intelMsr;
+    private bool _intelMsrInitAttempted;
+    private int _intelMsrTjMax = 100;
+    private AmdFamily17? _amdSmn;
+    private bool _amdSmnInitAttempted;
+
+    // Isolated LHM GPU fallback for integrated GPUs where D3DKMT reports 0°C (e.g. Intel Iris Xe / Arc)
+    private Computer? _lhmGpuComputer;
+    private bool _lhmGpuInitAttempted;
+    private int _lhmGpuFailCount;
+    private bool _lhmGpuUnavailable;
+
     // Native PDH Thermal Zone fallback (works across laptops, PCs & handhelds even if MSR/PawnIO is blocked)
     private IntPtr _hTzQuery = IntPtr.Zero;
     private IntPtr _hTzCounter = IntPtr.Zero;
     private bool _tzInitialized;
     private bool _tzUnavailable;
+    private IntPtr _hTzHpQuery = IntPtr.Zero;
+    private IntPtr _hTzHpCounter = IntPtr.Zero;
+    private bool _tzHpInitialized;
+    private bool _tzHpUnavailable;
     private IntPtr _tzPdhBuffer = IntPtr.Zero;
     private uint _tzPdhBufferSize = 0;
+    private DateTime _lastCimTzUtc = DateTime.MinValue;
+    private int? _cachedCimTzTempC;
     private DateTime _lastAcpiWmiUtc = DateTime.MinValue;
     private int? _cachedAcpiWmiTempC;
+    private bool _thermalDiagLogged;
 
     // Reusable unmanaged buffers to prevent per-second native heap allocations
     private IntPtr _d3dAdaptersPtr = IntPtr.Zero;
@@ -540,6 +565,7 @@ public sealed class ThermalMonitor : IDisposable
             bool pawnIoReady = isAdmin && hasPawnIo && EnsurePawnIoDriverRunning();
 
             // 1. Direct Kernel Sensors via LibreHardwareMonitorLib + RAMSPDToolkit + PawnIO
+            bool directPawnIoProvidedCpu = false;
             if ((wantCpu || wantRam) && pawnIoReady)
             {
                 bool needLhm = wantCpu || (wantRam && !_ramNoSensorConfirmed);
@@ -551,6 +577,15 @@ public sealed class ThermalMonitor : IDisposable
                 {
                     ReleaseLhmEngine();
                 }
+
+                // Direct architectural Intel MSR (0x1A2/0x1B1/0x19C) & AMD SMN (0x59800) fallback
+                // Covers newest Core Ultra / Core 120U / PantherLake / Zen 5 Family 1Ah even if LHM CPUID table lags
+                if (wantCpu && !cpuTemp.HasValue)
+                {
+                    cpuTemp = TryReadDirectPawnIoCpuTemp();
+                }
+
+                directPawnIoProvidedCpu = wantCpu && cpuTemp.HasValue;
             }
             else if (!wantCpu && !wantRam && _lhmComputer != null)
             {
@@ -575,8 +610,8 @@ public sealed class ThermalMonitor : IDisposable
                 TryReadExternalBridges(needCpu, needRam, needGpu, ref cpuTemp, ref ramTemp, ref gpuTemp, out bridgeProvidedCpuOrRam);
             }
 
-            // 4. Universal Windows Thermal Zone / ACPI CPU Temperature Fallback
-            // Works on laptops (HP/Dell/Lenovo/ASUS), desktops & handheld PCs even if PawnIO/MSR is blocked by HVCI/BIOS
+            // 4. Universal Windows Thermal Zone / CIM / ACPI CPU Temperature Fallback
+            // Works on laptops (Samsung/HP/Dell/Lenovo/ASUS), desktops & handheld PCs even if PawnIO/MSR is blocked
             bool osThermalProvidedCpu = false;
             if (wantCpu && !cpuTemp.HasValue)
             {
@@ -584,14 +619,14 @@ public sealed class ThermalMonitor : IDisposable
                 osThermalProvidedCpu = cpuTemp.HasValue;
             }
 
-            // 5. Native Vendor User-Mode Fallbacks for GPU (only if D3DKMT did not find sleeping discrete GPU)
+            // 5. Native Vendor User-Mode + iGPU Fallbacks for GPU (only if D3DKMT did not find sleeping discrete GPU)
             if (wantGpu && !gpuTemp.HasValue && !dGPUAsleepInD3Cold)
             {
-                gpuTemp = SampleGpuTempNvApi() ?? SampleGpuTempAdl2();
+                gpuTemp = SampleGpuTempNvApi() ?? SampleGpuTempAdl2() ?? SampleGpuTempLhm();
             }
 
             // Update diagnostic status cleanly for the tray UI
-            if (pawnIoReady)
+            if (pawnIoReady && (directPawnIoProvidedCpu || ramTemp.HasValue || !wantCpu))
             {
                 Status = ThermalAccessStatus.DirectPawnIo;
             }
@@ -603,6 +638,10 @@ public sealed class ThermalMonitor : IDisposable
             {
                 Status = ThermalAccessStatus.OsThermalZone;
             }
+            else if (pawnIoReady)
+            {
+                Status = ThermalAccessStatus.DirectPawnIo;
+            }
             else if (isAdmin)
             {
                 Status = ThermalAccessStatus.NeedsPawnIo;
@@ -610,6 +649,12 @@ public sealed class ThermalMonitor : IDisposable
             else
             {
                 Status = hasPawnIo ? ThermalAccessStatus.NeedsAdmin : ThermalAccessStatus.NeedsPawnIoAndAdmin;
+            }
+
+            if (wantCpu && !cpuTemp.HasValue && !_thermalDiagLogged)
+            {
+                _thermalDiagLogged = true;
+                WriteDiagnosticSnapshot(isAdmin, hasPawnIo, pawnIoReady);
             }
 
             return (cpuTemp, ramTemp, gpuTemp);
@@ -633,6 +678,9 @@ public sealed class ThermalMonitor : IDisposable
         lock (_lock)
         {
             ReleaseLhmEngine();
+            ReleaseLhmGpuEngine();
+            _forceCpuOnlyLhm = false;
+            _lhmLastError = null;
             _ramNoSensorConfirmed = false;
             _cpuSensorFound = false;
             _lhmRetryCount = 0;
@@ -641,6 +689,11 @@ public sealed class ThermalMonitor : IDisposable
             _ramSampleCounter = 0;
             _directSpdProbed = false;
             _directSpdSensors.Clear();
+            _lhmGpuFailCount = 0;
+            _lhmGpuUnavailable = false;
+            _tzUnavailable = false;
+            _tzHpUnavailable = false;
+            _thermalDiagLogged = false;
         }
     }
 
@@ -651,16 +704,18 @@ public sealed class ThermalMonitor : IDisposable
 
         try
         {
+            bool effectiveRam = wantRam && !_forceCpuOnlyLhm;
+
             if (!_lhmInitAttempted)
             {
                 _lhmInitAttempted = true;
                 _lastLhmInitUtc = DateTime.UtcNow;
                 _lhmCpuEnabled = wantCpu;
-                _lhmMemoryEnabled = wantRam;
+                _lhmMemoryEnabled = effectiveRam;
                 _lhmComputer = new Computer
                 {
                     IsCpuEnabled = wantCpu,
-                    IsMemoryEnabled = wantRam,
+                    IsMemoryEnabled = effectiveRam,
                     IsGpuEnabled = false,
                     IsMotherboardEnabled = false,
                     IsStorageEnabled = false,
@@ -669,7 +724,24 @@ public sealed class ThermalMonitor : IDisposable
                     IsPsuEnabled = false,
                     IsBatteryEnabled = false
                 };
-                _lhmComputer.Open();
+
+                try
+                {
+                    _lhmComputer.Open();
+                }
+                catch (Exception ex) when (wantCpu && effectiveRam)
+                {
+                    // Soldered LPDDR / locked OEM SMBus can throw inside MemoryGroup.Open() and poison CPU init
+                    _lhmLastError = $"LHM Open (CPU+RAM): {ex.Message}";
+                    ReleaseLhmEngine();
+                    _forceCpuOnlyLhm = true;
+                    _lhmInitAttempted = true;
+                    _lastLhmInitUtc = DateTime.UtcNow;
+                    _lhmCpuEnabled = true;
+                    _lhmMemoryEnabled = false;
+                    _lhmComputer = new Computer { IsCpuEnabled = true };
+                    _lhmComputer.Open();
+                }
             }
             else if (_lhmComputer != null)
             {
@@ -678,7 +750,7 @@ public sealed class ThermalMonitor : IDisposable
                     _lhmCpuEnabled = true;
                     _lhmComputer.IsCpuEnabled = true;
                 }
-                if (wantRam && !_lhmMemoryEnabled)
+                if (effectiveRam && !_lhmMemoryEnabled)
                 {
                     _lhmMemoryEnabled = true;
                     _lhmComputer.IsMemoryEnabled = true;
@@ -690,7 +762,7 @@ public sealed class ThermalMonitor : IDisposable
             if (_lhmComputer == null) return;
 
             _ramSampleCounter++;
-            bool pollRamThisTick = wantRam && (_ramSampleCounter == 1 || _ramSampleCounter % 2 == 0);
+            bool pollRamThisTick = wantRam && !_forceCpuOnlyLhm && (_ramSampleCounter == 1 || _ramSampleCounter % 2 == 0);
 
             float? packageTemp = null;
             float? coreMaxTemp = null;
@@ -709,45 +781,59 @@ public sealed class ThermalMonitor : IDisposable
             {
                 if (hw.HardwareType == HardwareType.Cpu && wantCpu)
                 {
-                    hw.Update();
-                    foreach (var s in hw.Sensors)
+                    try
                     {
-                        if (s.SensorType != SensorType.Temperature || !s.Value.HasValue) continue;
-                        float val = s.Value.Value;
-                        if (val < 5f || val > 130f) continue;
+                        hw.Update();
+                        foreach (var s in hw.Sensors)
+                        {
+                            if (s.SensorType != SensorType.Temperature || !s.Value.HasValue) continue;
+                            float val = s.Value.Value;
+                            if (val < 5f || val > 130f) continue;
 
-                        string name = s.Name;
-                        if (name.Contains("Distance to TjMax", StringComparison.OrdinalIgnoreCase)) continue;
+                            string name = s.Name ?? "";
+                            if (name.Contains("Distance to TjMax", StringComparison.OrdinalIgnoreCase)) continue;
 
-                        if (name.Equals("Core Max", StringComparison.OrdinalIgnoreCase))
-                        {
-                            coreMaxTemp = val;
+                            if (name.Equals("Core Max", StringComparison.OrdinalIgnoreCase))
+                            {
+                                coreMaxTemp = val;
+                            }
+                            else if (name.Equals("CPU Package", StringComparison.OrdinalIgnoreCase) ||
+                                     name.Equals("Package", StringComparison.OrdinalIgnoreCase))
+                            {
+                                packageTemp = val;
+                            }
+                            else if (name.Contains("Tctl/Tdie", StringComparison.OrdinalIgnoreCase) ||
+                                     name.Contains("Tdie", StringComparison.OrdinalIgnoreCase) ||
+                                     name.Contains("Tctl", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (!tctlTemp.HasValue || val > tctlTemp.Value) tctlTemp = val;
+                            }
+                            else
+                            {
+                                if (!maxIndividualCore.HasValue || val > maxIndividualCore.Value) maxIndividualCore = val;
+                            }
                         }
-                        else if (name.Equals("CPU Package", StringComparison.OrdinalIgnoreCase) ||
-                                 name.Equals("Package", StringComparison.OrdinalIgnoreCase))
-                        {
-                            packageTemp = val;
-                        }
-                        else if (name.Contains("Tctl/Tdie", StringComparison.OrdinalIgnoreCase) ||
-                                 name.Contains("Tdie", StringComparison.OrdinalIgnoreCase) ||
-                                 name.Contains("Tctl", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (!tctlTemp.HasValue || val > tctlTemp.Value) tctlTemp = val;
-                        }
-                        else
-                        {
-                            if (!maxIndividualCore.HasValue || val > maxIndividualCore.Value) maxIndividualCore = val;
-                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _lhmLastError = $"LHM CPU update: {ex.Message}";
                     }
                 }
                 else if (hw.HardwareType == HardwareType.Memory && pollRamThisTick)
                 {
-                    hw.Update();
-                    ExtractMemoryTempFromHardware(hw, ref maxRamTemp);
-                    foreach (var sub in hw.SubHardware)
+                    try
                     {
-                        sub.Update();
-                        ExtractMemoryTempFromHardware(sub, ref maxRamTemp);
+                        hw.Update();
+                        ExtractMemoryTempFromHardware(hw, ref maxRamTemp);
+                        foreach (var sub in hw.SubHardware)
+                        {
+                            sub.Update();
+                            ExtractMemoryTempFromHardware(sub, ref maxRamTemp);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _lhmLastError = $"LHM RAM update: {ex.Message}";
                     }
                 }
             }
@@ -821,9 +907,212 @@ public sealed class ThermalMonitor : IDisposable
                 ramTemp = _cachedLhmRamTempC;
             }
         }
+        catch (Exception ex)
+        {
+            // Release half-initialized LHM instance so the next probe cycle can recover cleanly
+            _lhmLastError = $"LHM Init/Run: {ex.Message}";
+            ReleaseLhmEngine();
+        }
+    }
+
+    private int? TryReadDirectPawnIoCpuTemp()
+    {
+        var (vendor, family) = GetCpuVendorAndFamily();
+        if (vendor == "GenuineIntel")
+        {
+            return TryReadIntelMsrTemp();
+        }
+        if (vendor == "AuthenticAMD" && family >= 0x17)
+        {
+            return TryReadAmdSmnTemp();
+        }
+        return null;
+    }
+
+    public static (string vendor, int family) GetCpuVendorAndFamily()
+    {
+        if (!X86Base.IsSupported)
+        {
+            string regVendor = (Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "VendorIdentifier", "") as string)?.Trim() ?? "";
+            return (regVendor, 0);
+        }
+
+        try
+        {
+            var (_, ebx, ecx, edx) = X86Base.CpuId(0, 0);
+            Span<byte> v = stackalloc byte[12];
+            BitConverter.TryWriteBytes(v[0..4], ebx);
+            BitConverter.TryWriteBytes(v[4..8], edx);
+            BitConverter.TryWriteBytes(v[8..12], ecx);
+            string vendor = Encoding.ASCII.GetString(v);
+
+            var (eax1, _, _, _) = X86Base.CpuId(1, 0);
+            int baseFamily = (eax1 >> 8) & 0xF;
+            int extFamily = baseFamily == 0xF ? ((eax1 >> 20) & 0xFF) : 0;
+            return (vendor, baseFamily + extFamily);
+        }
         catch
         {
-            // Keep running cleanly without crashing if driver resets or is unloaded
+            return ("", 0);
+        }
+    }
+
+    private int? TryReadIntelMsrTemp()
+    {
+        try
+        {
+            if (!_intelMsrInitAttempted)
+            {
+                _intelMsrInitAttempted = true;
+                _intelMsr = new IntelMsr();
+
+                if (_intelMsr.ReadMsr(0x1A2u, out uint tjEax, out _))
+                {
+                    int rawTjMax = (int)((tjEax >> 16) & 0xFFu);
+                    if (rawTjMax >= 60 && rawTjMax <= 125)
+                    {
+                        _intelMsrTjMax = rawTjMax;
+                    }
+                }
+            }
+
+            if (_intelMsr == null) return null;
+
+            // Prefer Package Digital Readout MSR 0x1B1 (bit 31 = valid, bits [22:16] = delta from TjMax)
+            if (_intelMsr.ReadMsr(0x1B1u, out uint pkgEax, out _) && (pkgEax & 0x80000000u) != 0)
+            {
+                int delta = (int)((pkgEax >> 16) & 0x7Fu);
+                int pkgTemp = _intelMsrTjMax - delta;
+                if (pkgTemp >= 5 && pkgTemp <= 125)
+                {
+                    return pkgTemp;
+                }
+            }
+
+            // Fallback across logical processors using per-core IA32_THERM_STATUS MSR 0x19C
+            int maxCoreTemp = int.MinValue;
+            int count = Math.Min(Environment.ProcessorCount, 64);
+            for (int cpuIdx = 0; cpuIdx < count; cpuIdx++)
+            {
+                if (_intelMsr.ReadMsr(0x19Cu, out uint coreEax, out _, GroupAffinity.Single(0, cpuIdx)) &&
+                    (coreEax & 0x80000000u) != 0)
+                {
+                    int delta = (int)((coreEax >> 16) & 0x7Fu);
+                    int temp = _intelMsrTjMax - delta;
+                    if (temp >= 5 && temp <= 125 && temp > maxCoreTemp)
+                    {
+                        maxCoreTemp = temp;
+                    }
+                }
+            }
+
+            return maxCoreTemp > int.MinValue ? maxCoreTemp : null;
+        }
+        catch (Exception ex)
+        {
+            _lhmLastError = $"Direct IntelMsr: {ex.Message}";
+            try { _intelMsr?.Close(); } catch { }
+            _intelMsr = null;
+            return null;
+        }
+    }
+
+    private int? TryReadAmdSmnTemp()
+    {
+        try
+        {
+            if (!_amdSmnInitAttempted)
+            {
+                _amdSmnInitAttempted = true;
+                _amdSmn = new AmdFamily17();
+            }
+
+            if (_amdSmn == null) return null;
+
+            uint raw = _amdSmn.ReadSmn(0x00059800u); // THM_TCON_CUR_TMP (Zen 1 / 2 / 3 / 4 / 5 Family 17h/19h/1Ah)
+            if (raw == 0 || raw == 0xFFFFFFFFu) return null;
+
+            float tempC = ((raw >> 21) & 0x7FFu) * 0.125f;
+            if ((raw & (1u << 19)) != 0)
+            {
+                tempC -= 49.0f;
+            }
+
+            if (tempC >= 5f && tempC <= 125f)
+            {
+                return (int)Math.Round(tempC);
+            }
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _lhmLastError = $"Direct AmdSmn: {ex.Message}";
+            try { _amdSmn?.Close(); } catch { }
+            _amdSmn = null;
+            return null;
+        }
+    }
+
+    private int? SampleGpuTempLhm()
+    {
+        if (_lhmGpuUnavailable) return null;
+
+        try
+        {
+            if (!_lhmGpuInitAttempted)
+            {
+                _lhmGpuInitAttempted = true;
+                _lhmGpuComputer = new Computer { IsGpuEnabled = true };
+                _lhmGpuComputer.Open();
+            }
+
+            if (_lhmGpuComputer == null) return null;
+
+            float? maxTemp = null;
+            foreach (var hw in _lhmGpuComputer.Hardware)
+            {
+                if (hw.HardwareType != HardwareType.GpuIntel &&
+                    hw.HardwareType != HardwareType.GpuAmd &&
+                    hw.HardwareType != HardwareType.GpuNvidia)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    hw.Update();
+                    foreach (var s in hw.Sensors)
+                    {
+                        if (s.SensorType != SensorType.Temperature || !s.Value.HasValue) continue;
+                        float val = s.Value.Value;
+                        if (val >= 5f && val <= 125f && (!maxTemp.HasValue || val > maxTemp.Value))
+                        {
+                            maxTemp = val;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (maxTemp.HasValue)
+            {
+                _lhmGpuFailCount = 0;
+                return (int)Math.Round(maxTemp.Value);
+            }
+
+            _lhmGpuFailCount++;
+            if (_lhmGpuFailCount >= 4)
+            {
+                _lhmGpuUnavailable = true;
+                ReleaseLhmGpuEngine();
+            }
+            return null;
+        }
+        catch
+        {
+            _lhmGpuUnavailable = true;
+            ReleaseLhmGpuEngine();
+            return null;
         }
     }
 
@@ -887,8 +1176,16 @@ public sealed class ThermalMonitor : IDisposable
 
     private int? SampleCpuTempThermalZone(bool isAdmin)
     {
-        int? pdhTemp = SampleCpuTempPdhThermalZone();
+        int? pdhTemp = SampleCpuTempPdhThermalZone(
+            @"\Thermal Zone Information(*)\High Precision Temperature",
+            ref _hTzHpQuery, ref _hTzHpCounter, ref _tzHpInitialized, ref _tzHpUnavailable)
+            ?? SampleCpuTempPdhThermalZone(
+                @"\Thermal Zone Information(*)\Temperature",
+                ref _hTzQuery, ref _hTzCounter, ref _tzInitialized, ref _tzUnavailable);
         if (pdhTemp.HasValue) return pdhTemp;
+
+        int? cimTemp = SampleCpuTempCimThermalZone();
+        if (cimTemp.HasValue) return cimTemp;
 
         if (!isAdmin) return null;
 
@@ -909,9 +1206,8 @@ public sealed class ThermalMonitor : IDisposable
             foreach (ManagementObject obj in results)
             {
                 if (obj["CurrentTemperature"] == null) continue;
-                uint raw = Convert.ToUInt32(obj["CurrentTemperature"], CultureInfo.InvariantCulture);
-                double tempC = raw / 10.0 - 273.15;
-                if (tempC < 15.0 || tempC > 125.0) continue;
+                double raw = Convert.ToDouble(obj["CurrentTemperature"], CultureInfo.InvariantCulture);
+                if (!TryParseThermalZoneKelvinToCelsius(raw, out double tempC)) continue;
 
                 string name = obj["InstanceName"]?.ToString() ?? "";
                 if (IsPreferredCpuZoneName(name))
@@ -934,41 +1230,104 @@ public sealed class ThermalMonitor : IDisposable
         }
     }
 
-    private int? SampleCpuTempPdhThermalZone()
+    public static bool TryParseThermalZoneKelvinToCelsius(double raw, out double tempC)
     {
-        if (_tzUnavailable) return null;
+        tempC = 0;
+        if (raw <= 0) return false;
+        double candidate = raw > 1000.0 ? (raw / 10.0 - 273.15) : (raw - 273.15);
+        if (candidate < 15.0 || candidate > 125.0) return false;
+        tempC = candidate;
+        return true;
+    }
+
+    private int? SampleCpuTempCimThermalZone()
+    {
+        DateTime now = DateTime.UtcNow;
+        if ((now - _lastCimTzUtc).TotalSeconds < 2)
+        {
+            return _cachedCimTzTempC;
+        }
+        _lastCimTzUtc = now;
 
         try
         {
-            if (!_tzInitialized)
+            using var searcher = new ManagementObjectSearcher(@"root\CIMV2", "SELECT Name, Temperature, HighPrecisionTemperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation");
+            using var results = searcher.Get();
+            double? preferred = null;
+            double? fallback = null;
+
+            foreach (ManagementObject obj in results)
             {
-                if (PdhOpenQuery(null, IntPtr.Zero, out _hTzQuery) == 0)
+                double tempC = 0;
+                bool valid = false;
+                if (obj["HighPrecisionTemperature"] != null)
                 {
-                    if (PdhAddEnglishCounterW(_hTzQuery, @"\Thermal Zone Information(*)\Temperature", IntPtr.Zero, out _hTzCounter) == 0)
+                    double hp = Convert.ToDouble(obj["HighPrecisionTemperature"], CultureInfo.InvariantCulture);
+                    valid = TryParseThermalZoneKelvinToCelsius(hp, out tempC);
+                }
+                if (!valid && obj["Temperature"] != null)
+                {
+                    double std = Convert.ToDouble(obj["Temperature"], CultureInfo.InvariantCulture);
+                    valid = TryParseThermalZoneKelvinToCelsius(std, out tempC);
+                }
+                if (!valid) continue;
+
+                string name = obj["Name"]?.ToString() ?? "";
+                if (IsPreferredCpuZoneName(name))
+                {
+                    if (!preferred.HasValue || tempC > preferred.Value) preferred = tempC;
+                }
+                else if (!IsLowPriorityZoneName(name))
+                {
+                    if (!fallback.HasValue || tempC > fallback.Value) fallback = tempC;
+                }
+            }
+
+            double? chosen = preferred ?? fallback;
+            _cachedCimTzTempC = chosen.HasValue ? (int)Math.Round(chosen.Value) : null;
+            return _cachedCimTzTempC;
+        }
+        catch
+        {
+            return _cachedCimTzTempC;
+        }
+    }
+
+    private int? SampleCpuTempPdhThermalZone(string counterPath, ref IntPtr hQuery, ref IntPtr hCounter, ref bool initialized, ref bool unavailable)
+    {
+        if (unavailable) return null;
+
+        try
+        {
+            if (!initialized)
+            {
+                if (PdhOpenQuery(null, IntPtr.Zero, out hQuery) == 0)
+                {
+                    if (PdhAddEnglishCounterW(hQuery, counterPath, IntPtr.Zero, out hCounter) == 0)
                     {
-                        PdhCollectQueryData(_hTzQuery);
-                        _tzInitialized = true;
+                        PdhCollectQueryData(hQuery);
+                        initialized = true;
                     }
                     else
                     {
-                        PdhCloseQuery(_hTzQuery);
-                        _hTzQuery = IntPtr.Zero;
-                        _tzUnavailable = true;
+                        PdhCloseQuery(hQuery);
+                        hQuery = IntPtr.Zero;
+                        unavailable = true;
                         return null;
                     }
                 }
                 else
                 {
-                    _tzUnavailable = true;
+                    unavailable = true;
                     return null;
                 }
             }
 
-            if (PdhCollectQueryData(_hTzQuery) != 0) return null;
+            if (PdhCollectQueryData(hQuery) != 0) return null;
 
             uint bufferSize = 0;
             uint itemCount = 0;
-            int status = PdhGetFormattedCounterArrayW(_hTzCounter, PDH_FMT_DOUBLE, ref bufferSize, ref itemCount, IntPtr.Zero);
+            int status = PdhGetFormattedCounterArrayW(hCounter, PDH_FMT_DOUBLE, ref bufferSize, ref itemCount, IntPtr.Zero);
             if (status != unchecked((int)PDH_MORE_DATA) || bufferSize == 0) return null;
 
             if (_tzPdhBuffer == IntPtr.Zero || _tzPdhBufferSize < bufferSize)
@@ -979,7 +1338,7 @@ public sealed class ThermalMonitor : IDisposable
             }
 
             uint actualSize = _tzPdhBufferSize;
-            if (PdhGetFormattedCounterArrayW(_hTzCounter, PDH_FMT_DOUBLE, ref actualSize, ref itemCount, _tzPdhBuffer) != 0)
+            if (PdhGetFormattedCounterArrayW(hCounter, PDH_FMT_DOUBLE, ref actualSize, ref itemCount, _tzPdhBuffer) != 0)
                 return null;
 
             double? preferred = null;
@@ -992,10 +1351,7 @@ public sealed class ThermalMonitor : IDisposable
                 var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM_DOUBLE>(itemPtr);
                 if (item.TaggedValue.CStatus != 0) continue;
 
-                double raw = item.TaggedValue.doubleValue;
-                if (raw <= 0) continue;
-                double tempC = raw > 1000.0 ? (raw / 10.0 - 273.15) : (raw - 273.15);
-                if (tempC < 15.0 || tempC > 125.0) continue;
+                if (!TryParseThermalZoneKelvinToCelsius(item.TaggedValue.doubleValue, out double tempC)) continue;
 
                 string name = item.szName != IntPtr.Zero ? (Marshal.PtrToStringUni(item.szName) ?? "") : "";
                 if (IsPreferredCpuZoneName(name))
@@ -1023,6 +1379,10 @@ public sealed class ThermalMonitor : IDisposable
                name.Contains("pkg", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("soc", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("apu", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("core", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("cput", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("pch", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("acpitz", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("tz00", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("tz01", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("thm", StringComparison.OrdinalIgnoreCase);
@@ -1036,7 +1396,9 @@ public sealed class ThermalMonitor : IDisposable
                name.Contains("amb", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("wifi", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("wlan", StringComparison.OrdinalIgnoreCase) ||
-               name.Contains("nvme", StringComparison.OrdinalIgnoreCase);
+               name.Contains("nvme", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("ssd", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("hdd", StringComparison.OrdinalIgnoreCase);
     }
 
     private int? SampleGpuTempD3dkmt(out bool discreteAdapterAsleep)
@@ -1771,6 +2133,18 @@ public sealed class ThermalMonitor : IDisposable
             try { _lhmComputer.Close(); } catch { }
             _lhmComputer = null;
         }
+        if (_intelMsr != null)
+        {
+            try { _intelMsr.Close(); } catch { }
+            _intelMsr = null;
+        }
+        _intelMsrInitAttempted = false;
+        if (_amdSmn != null)
+        {
+            try { _amdSmn.Close(); } catch { }
+            _amdSmn = null;
+        }
+        _amdSmnInitAttempted = false;
         _lhmInitAttempted = false;
         _lhmCpuEnabled = false;
         _lhmMemoryEnabled = false;
@@ -1780,6 +2154,31 @@ public sealed class ThermalMonitor : IDisposable
         _directSpdSensors.Clear();
     }
 
+    private void ReleaseLhmGpuEngine()
+    {
+        if (_lhmGpuComputer != null)
+        {
+            try { _lhmGpuComputer.Close(); } catch { }
+            _lhmGpuComputer = null;
+        }
+        _lhmGpuInitAttempted = false;
+    }
+
+    private void WriteDiagnosticSnapshot(bool isAdmin, bool hasPawnIo, bool pawnIoReady)
+    {
+        try
+        {
+            var (vendor, family) = GetCpuVendorAndFamily();
+            string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CleanTB");
+            Directory.CreateDirectory(logDir);
+            string logPath = Path.Combine(logDir, "thermal.log");
+            string ver = typeof(ThermalMonitor).Assembly.GetName().Version?.ToString() ?? "unknown";
+            string line = $"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ssZ} v={ver} cpu={vendor} fam=0x{family:X} admin={isAdmin} pawnInstalled={hasPawnIo} pawnReady={pawnIoReady} lhmErr=\"{_lhmLastError ?? "none"}\" tzUnavail={_tzUnavailable}/{_tzHpUnavailable}{Environment.NewLine}";
+            File.WriteAllText(logPath, line);
+        }
+        catch { }
+    }
+
     public void ShutdownAll()
     {
         lock (_lock)
@@ -1787,9 +2186,14 @@ public sealed class ThermalMonitor : IDisposable
             if (_disposed) return;
 
             ReleaseLhmEngine();
+            ReleaseLhmGpuEngine();
+            _forceCpuOnlyLhm = false;
             _ramNoSensorConfirmed = false;
             _cpuSensorFound = false;
             _lhmRetryCount = 0;
+            _lhmGpuFailCount = 0;
+            _lhmGpuUnavailable = false;
+            _thermalDiagLogged = false;
 
             if (_nvAvailable && _nvUnload != null)
             {
@@ -1816,6 +2220,7 @@ public sealed class ThermalMonitor : IDisposable
             if (_nvBufPtr != IntPtr.Zero) { Marshal.FreeHGlobal(_nvBufPtr); _nvBufPtr = IntPtr.Zero; }
             if (_tzPdhBuffer != IntPtr.Zero) { Marshal.FreeHGlobal(_tzPdhBuffer); _tzPdhBuffer = IntPtr.Zero; _tzPdhBufferSize = 0; }
             if (_hTzQuery != IntPtr.Zero) { try { PdhCloseQuery(_hTzQuery); } catch { } _hTzQuery = IntPtr.Zero; _hTzCounter = IntPtr.Zero; _tzInitialized = false; }
+            if (_hTzHpQuery != IntPtr.Zero) { try { PdhCloseQuery(_hTzHpQuery); } catch { } _hTzHpQuery = IntPtr.Zero; _hTzHpCounter = IntPtr.Zero; _tzHpInitialized = false; }
         }
     }
 
@@ -1827,6 +2232,7 @@ public sealed class ThermalMonitor : IDisposable
             _disposed = true;
 
             ReleaseLhmEngine();
+            ReleaseLhmGpuEngine();
 
             if (_d3dAdaptersPtr != IntPtr.Zero) { Marshal.FreeHGlobal(_d3dAdaptersPtr); _d3dAdaptersPtr = IntPtr.Zero; }
             if (_d3dTypePtr != IntPtr.Zero) { Marshal.FreeHGlobal(_d3dTypePtr); _d3dTypePtr = IntPtr.Zero; }
@@ -1834,6 +2240,7 @@ public sealed class ThermalMonitor : IDisposable
             if (_nvBufPtr != IntPtr.Zero) { Marshal.FreeHGlobal(_nvBufPtr); _nvBufPtr = IntPtr.Zero; }
             if (_tzPdhBuffer != IntPtr.Zero) { Marshal.FreeHGlobal(_tzPdhBuffer); _tzPdhBuffer = IntPtr.Zero; _tzPdhBufferSize = 0; }
             if (_hTzQuery != IntPtr.Zero) { try { PdhCloseQuery(_hTzQuery); } catch { } _hTzQuery = IntPtr.Zero; _hTzCounter = IntPtr.Zero; }
+            if (_hTzHpQuery != IntPtr.Zero) { try { PdhCloseQuery(_hTzHpQuery); } catch { } _hTzHpQuery = IntPtr.Zero; _hTzHpCounter = IntPtr.Zero; }
 
             if (_nvAvailable && _nvUnload != null)
             {

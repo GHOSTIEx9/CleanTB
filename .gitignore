@@ -17,6 +17,7 @@ Output/
 ## Runtime config and logs
 config.json
 crash.log
+thermal.log
 
 ## Built release binaries in root (keep repository lean)
 /CleanTB.exe
@@ -24,6 +25,7 @@ crash.log
 /CleanTB-Setup.exe
 /CleanTB-Portable.zip
 PortableBootstrapper/build/
+*.cdc.gz
 *.msix
 *.pfx
 msix_staging/

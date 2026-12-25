@@ -22,7 +22,7 @@ public static class UpdateManager
         get
         {
             var ver = Assembly.GetExecutingAssembly().GetName().Version;
-            return ver != null ? new Version(ver.Major, ver.Minor, Math.Max(0, ver.Build)) : new Version(1, 0, 12);
+            return ver != null ? new Version(ver.Major, ver.Minor, Math.Max(0, ver.Build)) : new Version(1, 0, 13);
         }
     }
 
@@ -99,7 +99,9 @@ public static class UpdateManager
 
             bool isPortable = Program.IsPortableEdition;
             string desiredAsset = isPortable ? "CleanTB-Portable.exe" : "CleanTB.exe";
+            string desiredDeltaIndex = desiredAsset + ".cdc.gz";
             string downloadUrl = "";
+            string deltaIndexUrl = "";
             if (root.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
             {
                 foreach (var asset in assetsProp.EnumerateArray())
@@ -111,7 +113,10 @@ public static class UpdateManager
                         if (string.Equals(assetName, desiredAsset, StringComparison.OrdinalIgnoreCase))
                         {
                             downloadUrl = urlProp.GetString() ?? "";
-                            break;
+                        }
+                        else if (string.Equals(assetName, desiredDeltaIndex, StringComparison.OrdinalIgnoreCase))
+                        {
+                            deltaIndexUrl = urlProp.GetString() ?? "";
                         }
                     }
                 }
@@ -159,7 +164,7 @@ public static class UpdateManager
                 if (result == DialogResult.Yes)
                 {
                     config.Save();
-                    ShowUpdateProgressDialog(config, downloadUrl, tagName, desiredAsset);
+                    ShowUpdateProgressDialog(config, downloadUrl, deltaIndexUrl, tagName, desiredAsset);
                 }
             }
             else
@@ -193,7 +198,7 @@ public static class UpdateManager
         }
     }
 
-    private static void ShowUpdateProgressDialog(AppConfig config, string downloadUrl, string tagName, string desiredAsset)
+    private static void ShowUpdateProgressDialog(AppConfig config, string downloadUrl, string deltaIndexUrl, string tagName, string desiredAsset)
     {
         var form = new Form
         {
@@ -278,14 +283,38 @@ public static class UpdateManager
                 using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
                 client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("CleanTB-App", CurrentVersion.ToString()));
 
-                using var response = await client.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-                response.EnsureSuccessStatusCode();
-
-                long? totalBytes = response.Content.Headers.ContentLength;
-
-                await using (var contentStream = await response.Content.ReadAsStreamAsync(cts.Token))
-                await using (var fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+                void ReportUiProgress(int pct, string statusText)
                 {
+                    if (form.IsHandleCreated && !form.IsDisposed)
+                    {
+                        form.BeginInvoke(new Action(() =>
+                        {
+                            progressBar.Value = Math.Clamp(pct, 0, 100);
+                            lblStatus.Text = statusText;
+                            lblPercent.Text = $"{progressBar.Value}%";
+                        }));
+                    }
+                }
+
+                string localExePath = Program.GetUserExecutablePath();
+                bool usedDelta = await DeltaUpdater.TryDownloadDeltaAsync(
+                    client,
+                    localExePath,
+                    deltaIndexUrl,
+                    downloadUrl,
+                    tempFile,
+                    ReportUiProgress,
+                    cts.Token);
+
+                if (!usedDelta)
+                {
+                    using var response = await client.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                    response.EnsureSuccessStatusCode();
+
+                    long? totalBytes = response.Content.Headers.ContentLength;
+
+                    await using var contentStream = await response.Content.ReadAsStreamAsync(cts.Token);
+                    await using var fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
                     byte[] buffer = new byte[81920];
                     long totalRead = 0;
                     int bytesRead;
@@ -300,16 +329,7 @@ public static class UpdateManager
                             int progress = (int)((totalRead * 100) / totalBytes.Value);
                             double readMb = totalRead / (1024.0 * 1024.0);
                             double totalMb = totalBytes.Value / (1024.0 * 1024.0);
-
-                            if (form.IsHandleCreated && !form.IsDisposed)
-                            {
-                                form.BeginInvoke(new Action(() =>
-                                {
-                                    progressBar.Value = Math.Clamp(progress, 0, 100);
-                                    lblStatus.Text = $"Downloading update... ({readMb:F1} MB / {totalMb:F1} MB)";
-                                    lblPercent.Text = $"{progress}%";
-                                }));
-                            }
+                            ReportUiProgress(progress, $"Downloading update... ({readMb:F1} MB / {totalMb:F1} MB)");
                         }
                     }
                 }

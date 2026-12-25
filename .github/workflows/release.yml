@@ -26,6 +26,8 @@ jobs:
         run: |
           dotnet publish CleanTB.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish_sc
           powershell -NoProfile -ExecutionPolicy Bypass -File PortableBootstrapper/build_portable.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File PortableBootstrapper/make_cdc_index.ps1 -InputFile publish_sc/CleanTB.exe -OutputIndex publish_sc/CleanTB.exe.cdc.gz
+          powershell -NoProfile -ExecutionPolicy Bypass -File PortableBootstrapper/make_cdc_index.ps1 -InputFile CleanTB-Portable.exe -OutputIndex CleanTB-Portable.exe.cdc.gz
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -34,6 +36,8 @@ jobs:
           files: |
             publish_sc/CleanTB.exe
             CleanTB-Portable.exe
+            publish_sc/CleanTB.exe.cdc.gz
+            CleanTB-Portable.exe.cdc.gz
           name: CleanTB ${{ github.ref_name }}
           draft: false
           prerelease: false
