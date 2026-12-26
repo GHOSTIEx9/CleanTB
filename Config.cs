@@ -81,7 +81,7 @@ public class AppConfig
     public bool ShowMediaControls { get; set; } = true;
     public StatsPosition MediaPosition { get; set; } = StatsPosition.Left;
     public bool MediaShowDurationBar { get; set; } = true;
-    public bool MediaAutoHideIdle { get; set; } = false;
+    public bool MediaAutoHideIdle { get; set; } = true;
     public int? MediaCustomX { get; set; } = null;
     public int? MediaCustomY { get; set; } = null;
 
