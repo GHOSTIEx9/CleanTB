@@ -7,7 +7,8 @@
 [![Runtime](https://img.shields.io/badge/.NET-8.0--windows-512BD4?logo=dotnet)](https://dotnet.microsoft.com/)
 [![Memory Footprint](https://img.shields.io/badge/RAM-Low%20Footprint-brightgreen)](#-performance--efficiency)
 [![CPU Usage](https://img.shields.io/badge/CPU-%3C0.1%25-brightgreen)](#-performance--efficiency)
-[![Telemetry](https://img.shields.io/badge/Telemetry-Zero%20%2F%20100%25%20Offline-success)](#-privacy--zero-telemetry)
+[![Telemetry](https://img.shields.io/badge/Telemetry-Zero%20Telemetry-success)](#-privacy--code-signing-policy)
+[![Code Signing](https://img.shields.io/badge/Code%20Signing-Policy-blue)](CODE_SIGNING.md)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ---
@@ -137,12 +138,13 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 
 ---
 
-## 🔐 Privacy & Zero Telemetry
+## 🔐 Privacy & Code Signing Policy
 
 CleanTB is built with a strict privacy-first design:
 - **Zero Telemetry or Analytics**: CleanTB never tracks, collects, or uploads user data or analytics.
-- **GitHub-Only Network Access**: Network requests are exclusively restricted to querying public GitHub Releases API for update checks (can be disabled anytime via the tray menu).
+- **GitHub-Only Network Access**: Network requests are exclusively restricted to querying public GitHub Releases API for update checks (and downloading user-approved updates or 1-click `.NET 8` runtime setup in Portable mode when missing; Auto Update can be toggled off anytime in the tray menu).
 - **Local Storage**: All settings are stored cleanly inside `%LOCALAPPDATA%\CleanTB\config.json` (zero files generated next to the app).
+- **Code Signing Policy & Privacy**: See [PRIVACY.md](PRIVACY.md) and our [Code Signing Policy](CODE_SIGNING.md) for build provenance, signing governance, and third-party upstream checksums.
 
 ---
 

@@ -15,7 +15,7 @@ CleanTB **does not collect, transmit, store, or sell any personal data or person
 When you use the Application:
 - No names, email addresses, IP addresses, or device identifiers are collected.
 - No taskbar activity, open application history, or typing input is monitored or logged.
-- No network requests are made. CleanTB operates entirely offline.
+- No telemetry, analytics, or user data is ever uploaded. Network requests occur solely when checking or downloading releases from public GitHub Releases (optional/disableable via **Auto Update**), or when downloading Microsoft's `.NET 8 Desktop Runtime` installer upon explicit 1-click user consent in the Portable launcher.
 
 ---
 
@@ -25,10 +25,10 @@ CleanTB contains **no analytics software, telemetry tracking, advertising framew
 ---
 
 ### 3. Local Settings and Configuration
-CleanTB stores your user preferences (such as your chosen taskbar visual preset, border visibility, and startup preferences) **strictly on your local machine** using local configuration files (`config.json`) and standard Windows APIs / user registry paths (`HKEY_CURRENT_USER`). 
+CleanTB stores your user preferences (such as your chosen taskbar visual preset, border visibility, sensor toggles, and startup preferences) **strictly on your local machine** inside `%LOCALAPPDATA%\CleanTB\config.json` (with rolling `.bak` backup) and standard Windows startup task configuration — without writing files next to the executable.
 
 - This configuration data never leaves your device.
-- Uninstalling the application or deleting the application folder removes this configuration.
+- Deleting the executable and `%LOCALAPPDATA%\CleanTB` removes the application and its local configuration completely.
 
 ---
 
