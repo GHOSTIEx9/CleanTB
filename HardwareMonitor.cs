@@ -297,14 +297,16 @@ public class HardwareMonitor : IDisposable
         {
             _tickCount++;
 
-            // 1. CPU Measurement (Task Manager synced % Processor Utility via native PDH, GetSystemTimes fallback)
-            int cpuPercent = SampleCpuUsage();
+            // 1. CPU Measurement (skip when CPU % is disabled)
+            bool wantCpuPct = _config.ShowHardwareStats && _config.ShowCpu;
+            int cpuPercent = wantCpuPct ? SampleCpuUsage() : 0;
 
-            // 2. RAM Measurement (Task Manager synced rounded physical memory in use %)
+            // 2. RAM Measurement (skip when RAM % is disabled)
             int ramPercent = 0;
             double ramUsedGB = 0;
             double ramTotalGB = 0;
-            if (GlobalMemoryStatusEx(_memStatus) && _memStatus.ullTotalPhys > 0)
+            if (_config.ShowHardwareStats && _config.ShowRam &&
+                GlobalMemoryStatusEx(_memStatus) && _memStatus.ullTotalPhys > 0)
             {
                 ulong usedPhys = _memStatus.ullTotalPhys - _memStatus.ullAvailPhys;
                 ramPercent = (int)Math.Clamp(Math.Round((double)usedPhys * 100.0 / _memStatus.ullTotalPhys), 0, 100);
@@ -312,48 +314,54 @@ public class HardwareMonitor : IDisposable
                 ramUsedGB = usedPhys / (1024.0 * 1024.0 * 1024.0);
             }
 
-            // 3. Network Speed Measurement (GetIfTable2 physical hardware NICs + Stopwatch sub-ms elapsed)
-            long nowTs = Stopwatch.GetTimestamp();
-            double elapsedSeconds = (nowTs - _prevNetTimestamp) / (double)Stopwatch.Frequency;
-            if (elapsedSeconds < 0.2) elapsedSeconds = 1.0;
-
-            _currNicOctets.Clear();
-            SampleNetworkOctets(_currNicOctets);
-
+            // 3. Network Speed Measurement (skip GetIfTable2 completely when DL & UL are both disabled)
             long downloadSpeedBps = 0;
             long uploadSpeedBps = 0;
-
-            if (!_isFirstNetSample)
+            if (_config.ShowHardwareStats && (_config.ShowDownloadSpeed || _config.ShowUploadSpeed))
             {
-                ulong downDelta = 0;
-                ulong upDelta = 0;
-                foreach (var kv in _currNicOctets)
+                long nowTs = Stopwatch.GetTimestamp();
+                double elapsedSeconds = (nowTs - _prevNetTimestamp) / (double)Stopwatch.Frequency;
+                if (elapsedSeconds < 0.2) elapsedSeconds = 1.0;
+
+                _currNicOctets.Clear();
+                SampleNetworkOctets(_currNicOctets);
+
+                if (!_isFirstNetSample)
                 {
-                    if (_prevNicOctets.TryGetValue(kv.Key, out var prev))
+                    ulong downDelta = 0;
+                    ulong upDelta = 0;
+                    foreach (var kv in _currNicOctets)
                     {
-                        if (kv.Value.rx >= prev.rx) downDelta += kv.Value.rx - prev.rx;
-                        if (kv.Value.tx >= prev.tx) upDelta += kv.Value.tx - prev.tx;
+                        if (_prevNicOctets.TryGetValue(kv.Key, out var prev))
+                        {
+                            if (kv.Value.rx >= prev.rx) downDelta += kv.Value.rx - prev.rx;
+                            if (kv.Value.tx >= prev.tx) upDelta += kv.Value.tx - prev.tx;
+                        }
                     }
+
+                    downloadSpeedBps = (long)(downDelta / elapsedSeconds);
+                    uploadSpeedBps = (long)(upDelta / elapsedSeconds);
+                }
+                else
+                {
+                    _isFirstNetSample = false;
                 }
 
-                downloadSpeedBps = (long)(downDelta / elapsedSeconds);
-                uploadSpeedBps = (long)(upDelta / elapsedSeconds);
+                _prevNicOctets.Clear();
+                foreach (var kv in _currNicOctets)
+                {
+                    _prevNicOctets[kv.Key] = kv.Value;
+                }
+                _prevNetTimestamp = nowTs;
             }
             else
             {
-                _isFirstNetSample = false;
+                _isFirstNetSample = true;
             }
-
-            _prevNicOctets.Clear();
-            foreach (var kv in _currNicOctets)
-            {
-                _prevNicOctets[kv.Key] = kv.Value;
-            }
-            _prevNetTimestamp = nowTs;
 
             // 4. GPU Measurement (Task Manager synced all-engine max per GPU via native PDH)
             int gpuPercent = 0;
-            if (_config.ShowGpu)
+            if (_config.ShowHardwareStats && _config.ShowGpu)
             {
                 gpuPercent = SampleGpuUsageNative();
             }

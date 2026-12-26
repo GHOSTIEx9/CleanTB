@@ -63,8 +63,15 @@ Engineered around native Win32 APIs and `ExplorerTAP.dll`, CleanTB delivers crys
 ---
 
 ### ↔️ Independent Placement & Custom Dragging
-- **Dock Separately**: Dock Hardware Stats (Left by default on fresh launch) and Wireless Device Batteries independently to the **Left** (empty taskbar space) or **Right** (next to the system tray).
-- **Free Drag & Drop**: Drag either HUD anywhere on screen; positions are remembered across reboots.
+- **Dock Separately**: Dock Hardware Stats (Left by default on fresh launch), Wireless Device Batteries, and Music Controls independently to the **Left** (empty taskbar space) or **Right** (next to the system tray).
+- **Free Drag & Drop**: Drag any HUD anywhere on screen; positions are remembered across reboots.
+
+---
+
+### 🎵 Taskbar Music Controls
+- **Quick Controls**: Previous, Play/Pause, and Next buttons right on the taskbar — works with Spotify, YouTube, Apple Music, VLC, and more.
+- **Duration Line & Hover Info**: Shows a thin progress line underneath while playing (when supported by the player), plus song title, artist, and time on hover.
+- **Auto-Hide Option**: Can stay visible or automatically hide when nothing is playing.
 
 ---
 

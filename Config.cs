@@ -77,6 +77,14 @@ public class AppConfig
     public bool ShowBatteryOther { get; set; } = true;
     public bool BatteryPreviewMode { get; set; } = false;
 
+    // Taskbar Media Player Controls HUD Settings
+    public bool ShowMediaControls { get; set; } = true;
+    public StatsPosition MediaPosition { get; set; } = StatsPosition.Left;
+    public bool MediaShowDurationBar { get; set; } = true;
+    public bool MediaAutoHideIdle { get; set; } = false;
+    public int? MediaCustomX { get; set; } = null;
+    public int? MediaCustomY { get; set; } = null;
+
     // Automatic Update Check
     public bool AutoCheckUpdates { get; set; } = true;
 

@@ -187,14 +187,14 @@ public class TaskbarStatsOverlay : Form
     [DllImport("user32.dll")]
     private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 
-    private readonly WinEventDelegate _winEventProc;
-    private IntPtr _hWinEventHook = IntPtr.Zero;
-
     private readonly AppConfig _config;
     private readonly HardwareMonitor _monitor;
+    private readonly FullscreenWatcher _fullscreenWatcher;
     private readonly Action<Point> _onOpenMenu;
     private TaskbarBatteryOverlay? _batteryOverlay;
+    private TaskbarMediaOverlay? _mediaOverlay;
     private HardwareStats _latestStats;
+    private string _lastRenderKey = "";
 
     private bool _isDragging;
     private Point _dragStartCursor;
@@ -242,12 +242,12 @@ public class TaskbarStatsOverlay : Form
     };
 
     private bool _isHiddenByFullscreen;
-    private readonly System.Windows.Forms.Timer _fullscreenCheckTimer;
 
-    public TaskbarStatsOverlay(AppConfig config, HardwareMonitor monitor, Action<Point> onOpenMenu, TaskbarBatteryOverlay? batteryOverlay = null)
+    public TaskbarStatsOverlay(AppConfig config, HardwareMonitor monitor, FullscreenWatcher fullscreenWatcher, Action<Point> onOpenMenu, TaskbarBatteryOverlay? batteryOverlay = null)
     {
         _config = config;
         _monitor = monitor;
+        _fullscreenWatcher = fullscreenWatcher;
         _onOpenMenu = onOpenMenu;
         _batteryOverlay = batteryOverlay;
 
@@ -265,44 +265,8 @@ public class TaskbarStatsOverlay : Form
         // Force immediate HWND creation on main STA thread so BeginInvoke and Win32 messages work reliably from start
         _ = Handle;
 
-        // Foreground window event hook: instantly hide/unhide when apps enter or exit fullscreen
-        _winEventProc = (hHook, evt, hwnd, idObj, idChild, thread, time) =>
-        {
-            if (IsHandleCreated && !IsDisposed)
-            {
-                try
-                {
-                    BeginInvoke(new Action(CheckVisibilityAndRender));
-                }
-                catch { }
-            }
-        };
-
-        _hWinEventHook = SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
-            IntPtr.Zero,
-            _winEventProc,
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
-        );
-
-        // Fast periodic poll (200ms) to instantly detect fullscreen changes (like YouTube 'F' / video players)
-        // that do not switch the foreground process
-        _fullscreenCheckTimer = new System.Windows.Forms.Timer { Interval = 200 };
-        _fullscreenCheckTimer.Tick += (s, e) =>
-        {
-            if (IsHandleCreated && !IsDisposed)
-            {
-                bool isFs = IsFullscreenWindowActive();
-                if (isFs != _isHiddenByFullscreen)
-                {
-                    CheckVisibilityAndRender();
-                }
-            }
-        };
-        _fullscreenCheckTimer.Start();
+        _fullscreenWatcher.StateChanged += _ => CheckVisibilityAndRender();
+        _fullscreenWatcher.ForegroundChanged += () => CheckVisibilityAndRender();
 
         _monitor.StatsUpdated += stats =>
         {
@@ -346,6 +310,11 @@ public class TaskbarStatsOverlay : Form
     public void SetBatteryOverlay(TaskbarBatteryOverlay batteryOverlay)
     {
         _batteryOverlay = batteryOverlay;
+    }
+
+    public void SetMediaOverlay(TaskbarMediaOverlay mediaOverlay)
+    {
+        _mediaOverlay = mediaOverlay;
     }
 
     private static Font CreateCleanFont(float size, FontStyle style)
@@ -523,7 +492,7 @@ public class TaskbarStatsOverlay : Form
 
         try
         {
-            if (_config.ShowHardwareStats && !_isHiddenByFullscreen && !IsFullscreenWindowActive())
+            if (_config.ShowHardwareStats && !_isHiddenByFullscreen && !_fullscreenWatcher.IsFullscreenActive)
             {
                 SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 ApplyDwmAttributes();
@@ -577,7 +546,7 @@ public class TaskbarStatsOverlay : Form
         }
 
         // 2. Fullscreen check: hide when a fullscreen app/game is active on the same monitor
-        bool isFullscreen = IsFullscreenWindowActive();
+        bool isFullscreen = _fullscreenWatcher.IsFullscreenActive;
         if (isFullscreen)
         {
             if (IsOverlayVisible)
@@ -815,6 +784,7 @@ public class TaskbarStatsOverlay : Form
             if (Location.X != targetX || Location.Y != targetY)
             {
                 Location = new Point(targetX, targetY);
+                _lastRenderKey = "";
             }
         }
     }
@@ -825,10 +795,13 @@ public class TaskbarStatsOverlay : Form
         _config.StatsCustomX = null;
         _config.StatsCustomY = null;
         _config.Save();
+        _lastRenderKey = "";
         UpdateDockPosition(force: true);
         CheckVisibilityAndRender();
         _batteryOverlay?.UpdateDockPosition(force: true);
         _batteryOverlay?.CheckVisibilityAndRender();
+        _mediaOverlay?.UpdateDockPosition(force: true);
+        _mediaOverlay?.CheckVisibilityAndRender();
     }
 
     public void ResetPosition()
@@ -953,11 +926,22 @@ public class TaskbarStatsOverlay : Form
             if (Width != neededWidth)
             {
                 Width = neededWidth;
+                _lastRenderKey = "";
                 UpdateDockPosition(force: true);
                 _batteryOverlay?.UpdateDockPosition(force: true);
+                _mediaOverlay?.UpdateDockPosition(force: true);
             }
 
             int w = Width;
+
+            string renderKey =
+                $"{w}x{h}|{Location.X},{Location.Y}|{(_config.ShowDownloadSpeed ? downloadStr : "")}|{(_config.ShowUploadSpeed ? uploadStr : "")}|{_config.ShowNetArrows}|{_config.UseBitsPerSecond}|" +
+                $"{(showCpu ? $"{_latestStats.CpuPercent}:{(_config.ShowCpuTemp ? _latestStats.CpuTempC : null)}" : "")}|" +
+                $"{(showRam ? $"{_latestStats.RamPercent}:{(_config.ShowRamTemp ? _latestStats.RamTempC : null)}" : "")}|" +
+                $"{(showGpu ? $"{_latestStats.GpuPercent}:{(_config.ShowGpuTemp ? _latestStats.GpuTempC : null)}" : "")}|" +
+                $"{_config.ThermalWarningAccents}|{_config.UseFahrenheit}";
+            if (renderKey == _lastRenderKey) return;
+            _lastRenderKey = renderKey;
 
             // 2. Render to 32bpp alpha bitmap with fixed coordinates (reuse cached Bitmap/Graphics to avoid GC churn)
             if (_cachedBmp == null || _cachedBmp.Width != w || _cachedBmp.Height != h)
@@ -1102,8 +1086,10 @@ public class TaskbarStatsOverlay : Form
             _config.StatsCustomX = Location.X;
             _config.StatsCustomY = Location.Y;
             _config.Save();
+            _lastRenderKey = "";
             RenderLayeredWindow();
             _batteryOverlay?.UpdateDockPosition(force: true);
+            _mediaOverlay?.UpdateDockPosition(force: true);
         }
     }
 
@@ -1111,14 +1097,6 @@ public class TaskbarStatsOverlay : Form
     {
         if (disposing)
         {
-            _fullscreenCheckTimer.Stop();
-            _fullscreenCheckTimer.Dispose();
-
-            if (_hWinEventHook != IntPtr.Zero)
-            {
-                UnhookWinEvent(_hWinEventHook);
-                _hWinEventHook = IntPtr.Zero;
-            }
 
             _fontRegular?.Dispose();
             _fontBold?.Dispose();

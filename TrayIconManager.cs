@@ -20,10 +20,13 @@ public class TrayIconManager : IDisposable
     private readonly TaskbarController _controller;
     private readonly AppConfig _config;
     private readonly TaskbarMessageListener _listener;
+    private readonly FullscreenWatcher _fullscreenWatcher;
     private readonly HardwareMonitor _hardwareMonitor;
     private readonly PeripheralBatteryMonitor _batteryMonitor;
+    private readonly MediaControlService _mediaService;
     private readonly TaskbarStatsOverlay _statsOverlay;
     private readonly TaskbarBatteryOverlay _batteryOverlay;
+    private readonly TaskbarMediaOverlay _mediaOverlay;
 
     private bool _cachedScheduledTaskEnabled;
     private bool _autoPawnIoAttempted;
@@ -36,13 +39,25 @@ public class TrayIconManager : IDisposable
         _controller = controller;
         _config = config;
 
+        _fullscreenWatcher = new FullscreenWatcher();
         _hardwareMonitor = new HardwareMonitor(_config);
         _batteryMonitor = new PeripheralBatteryMonitor(_config);
+        _mediaService = new MediaControlService(_config);
 
         Action<Point> openFlyoutAt = pt => _flyout?.ShowNearPoint(pt);
-        _batteryOverlay = new TaskbarBatteryOverlay(_config, _batteryMonitor, openFlyoutAt);
-        _statsOverlay = new TaskbarStatsOverlay(_config, _hardwareMonitor, openFlyoutAt, _batteryOverlay);
+        _batteryOverlay = new TaskbarBatteryOverlay(_config, _batteryMonitor, _fullscreenWatcher, openFlyoutAt);
+        _statsOverlay = new TaskbarStatsOverlay(_config, _hardwareMonitor, _fullscreenWatcher, openFlyoutAt, _batteryOverlay);
+        _mediaOverlay = new TaskbarMediaOverlay(_config, _mediaService, _fullscreenWatcher, openFlyoutAt);
+
         _batteryOverlay.SetStatsOverlay(_statsOverlay);
+        _batteryOverlay.SetMediaOverlay(_mediaOverlay);
+        _statsOverlay.SetMediaOverlay(_mediaOverlay);
+        _mediaOverlay.SetPeerOverlays(_statsOverlay, _batteryOverlay);
+        _mediaOverlay.LayoutChanged += () =>
+        {
+            _statsOverlay.UpdateDockPosition(force: true);
+            _batteryOverlay.UpdateDockPosition(force: true);
+        };
 
         _flyout = new FluentFlyoutForm(_config, BuildFlyoutCallbacks());
 
@@ -78,6 +93,11 @@ public class TrayIconManager : IDisposable
         if (_config.ShowHardwareStats)
         {
             _statsOverlay.CheckVisibilityAndRender();
+        }
+
+        if (_config.ShowMediaControls)
+        {
+            _mediaOverlay.CheckVisibilityAndRender();
         }
 
         // Window message listener for TaskbarCreated, DisplayChange, and DeviceChange (instant wireless plug/unplug)
@@ -311,6 +331,30 @@ public class TrayIconManager : IDisposable
                 _config.Save();
                 _batteryOverlay.CheckVisibilityAndRender();
             },
+            ToggleMediaControls: () =>
+            {
+                _config.ShowMediaControls = !_config.ShowMediaControls;
+                _config.Save();
+                if (_config.ShowMediaControls) _mediaService.TriggerRefresh();
+                _mediaOverlay.CheckVisibilityAndRender();
+                _statsOverlay.UpdateDockPosition(force: true);
+                _batteryOverlay.UpdateDockPosition(force: true);
+            },
+            SetMediaDock: side => _mediaOverlay.SetDockPosition(side),
+            ToggleMediaDurationBar: () =>
+            {
+                _config.MediaShowDurationBar = !_config.MediaShowDurationBar;
+                _config.Save();
+                _mediaOverlay.CheckVisibilityAndRender();
+            },
+            ToggleMediaAutoHideIdle: () =>
+            {
+                _config.MediaAutoHideIdle = !_config.MediaAutoHideIdle;
+                _config.Save();
+                _mediaOverlay.CheckVisibilityAndRender();
+                _statsOverlay.UpdateDockPosition(force: true);
+                _batteryOverlay.UpdateDockPosition(force: true);
+            },
             IsStartupEnabled: IsStartupEnabled,
             ToggleStartup: () =>
             {
@@ -330,6 +374,7 @@ public class TrayIconManager : IDisposable
                 _controller.RestoreDefault();
                 _statsOverlay.Hide();
                 _batteryOverlay.Hide();
+                _mediaOverlay.Hide();
                 Application.Exit();
             }
         );
@@ -356,6 +401,11 @@ public class TrayIconManager : IDisposable
         {
             _batteryOverlay.CheckVisibilityAndRender();
             _batteryOverlay.BringToTopMost();
+        }
+        if (_config.ShowMediaControls && !_mediaOverlay.IsDisposed)
+        {
+            _mediaOverlay.CheckVisibilityAndRender();
+            _mediaOverlay.BringToTopMost();
         }
         if (_config.ShowHardwareStats && !_statsOverlay.IsDisposed)
         {
@@ -957,6 +1007,10 @@ public class TrayIconManager : IDisposable
         _statsOverlay.Dispose();
         _batteryOverlay.Hide();
         _batteryOverlay.Dispose();
+        _mediaOverlay.Hide();
+        _mediaOverlay.Dispose();
+        _fullscreenWatcher.Dispose();
+        _mediaService.Dispose();
         _hardwareMonitor.Dispose();
         _batteryMonitor.Dispose();
         _listener.Dispose();

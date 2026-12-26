@@ -174,13 +174,13 @@ public class TaskbarBatteryOverlay : Form
     [DllImport("user32.dll")]
     private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 
-    private readonly WinEventDelegate _winEventProc;
-    private IntPtr _hWinEventHook = IntPtr.Zero;
-
     private readonly AppConfig _config;
     private readonly PeripheralBatteryMonitor _batteryMonitor;
+    private readonly FullscreenWatcher _fullscreenWatcher;
     private readonly Action<Point> _onOpenMenu;
     private TaskbarStatsOverlay? _statsOverlay;
+    private TaskbarMediaOverlay? _mediaOverlay;
+    private string _lastRenderKey = "";
 
     private bool _isDragging;
     private Point _dragStartCursor;
@@ -211,12 +211,12 @@ public class TaskbarBatteryOverlay : Form
     };
 
     private bool _isHiddenByFullscreen;
-    private readonly System.Windows.Forms.Timer _fullscreenCheckTimer;
 
-    public TaskbarBatteryOverlay(AppConfig config, PeripheralBatteryMonitor batteryMonitor, Action<Point> onOpenMenu)
+    public TaskbarBatteryOverlay(AppConfig config, PeripheralBatteryMonitor batteryMonitor, FullscreenWatcher fullscreenWatcher, Action<Point> onOpenMenu)
     {
         _config = config;
         _batteryMonitor = batteryMonitor;
+        _fullscreenWatcher = fullscreenWatcher;
         _onOpenMenu = onOpenMenu;
 
         FormBorderStyle = FormBorderStyle.None;
@@ -231,43 +231,8 @@ public class TaskbarBatteryOverlay : Form
         // Force immediate HWND creation on the main UI STA thread so BeginInvoke and Win32 messages work reliably from start
         _ = Handle;
 
-        _winEventProc = (hHook, evt, hwnd, idObj, idChild, thread, time) =>
-        {
-            if (IsHandleCreated && !IsDisposed)
-            {
-                try
-                {
-                    BeginInvoke(new Action(CheckVisibilityAndRender));
-                }
-                catch { }
-            }
-        };
-
-        _hWinEventHook = SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
-            IntPtr.Zero,
-            _winEventProc,
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
-        );
-
-        // Fast periodic poll (200ms) to instantly detect fullscreen changes (like YouTube 'F' / video players)
-        // that do not switch the foreground process
-        _fullscreenCheckTimer = new System.Windows.Forms.Timer { Interval = 200 };
-        _fullscreenCheckTimer.Tick += (s, e) =>
-        {
-            if (IsHandleCreated && !IsDisposed)
-            {
-                bool isFs = IsFullscreenWindowActive();
-                if (isFs != _isHiddenByFullscreen)
-                {
-                    CheckVisibilityAndRender();
-                }
-            }
-        };
-        _fullscreenCheckTimer.Start();
+        _fullscreenWatcher.StateChanged += _ => CheckVisibilityAndRender();
+        _fullscreenWatcher.ForegroundChanged += () => CheckVisibilityAndRender();
 
         _batteryMonitor.BatteryUpdated += devices =>
         {
@@ -315,6 +280,11 @@ public class TaskbarBatteryOverlay : Form
     public void SetStatsOverlay(TaskbarStatsOverlay statsOverlay)
     {
         _statsOverlay = statsOverlay;
+    }
+
+    public void SetMediaOverlay(TaskbarMediaOverlay mediaOverlay)
+    {
+        _mediaOverlay = mediaOverlay;
     }
 
     private static Font CreateCleanFont(float size, FontStyle style)
@@ -478,7 +448,7 @@ public class TaskbarBatteryOverlay : Form
 
         try
         {
-            if (HasActiveBatteryDevices() && !_isHiddenByFullscreen && !IsFullscreenWindowActive())
+            if (HasActiveBatteryDevices() && !_isHiddenByFullscreen && !_fullscreenWatcher.IsFullscreenActive)
             {
                 SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 ApplyDwmAttributes();
@@ -550,7 +520,7 @@ public class TaskbarBatteryOverlay : Form
             return;
         }
 
-        bool isFullscreen = IsFullscreenWindowActive();
+        bool isFullscreen = _fullscreenWatcher.IsFullscreenActive;
         if (isFullscreen)
         {
             if (IsOverlayVisible)
@@ -757,6 +727,7 @@ public class TaskbarBatteryOverlay : Form
             if (Location.X != targetX || Location.Y != targetY)
             {
                 Location = new Point(targetX, targetY);
+                _lastRenderKey = "";
             }
         }
     }
@@ -767,10 +738,13 @@ public class TaskbarBatteryOverlay : Form
         _config.BatteryCustomX = null;
         _config.BatteryCustomY = null;
         _config.Save();
+        _lastRenderKey = "";
         UpdateDockPosition(force: true);
         CheckVisibilityAndRender();
         _statsOverlay?.UpdateDockPosition(force: true);
         _statsOverlay?.CheckVisibilityAndRender();
+        _mediaOverlay?.UpdateDockPosition(force: true);
+        _mediaOverlay?.CheckVisibilityAndRender();
     }
 
     public void ResetPosition()
@@ -846,11 +820,23 @@ public class TaskbarBatteryOverlay : Form
             if (Width != neededWidth)
             {
                 Width = neededWidth;
+                _lastRenderKey = "";
                 UpdateDockPosition(force: true);
                 _statsOverlay?.UpdateDockPosition(force: true);
+                _mediaOverlay?.UpdateDockPosition(force: true);
             }
 
             int w = Width;
+
+            var keySb = new System.Text.StringBuilder(128);
+            keySb.Append(w).Append('x').Append(h).Append('|').Append(Location.X).Append(',').Append(Location.Y);
+            foreach (var b in batteryItems)
+            {
+                keySb.Append('|').Append(b.glyph).Append(':').Append(b.text);
+            }
+            string renderKey = keySb.ToString();
+            if (renderKey == _lastRenderKey) return;
+            _lastRenderKey = renderKey;
 
             if (_cachedBmp == null || _cachedBmp.Width != w || _cachedBmp.Height != h)
             {
@@ -951,9 +937,12 @@ public class TaskbarBatteryOverlay : Form
             _config.BatteryCustomX = Location.X;
             _config.BatteryCustomY = Location.Y;
             _config.Save();
+            _lastRenderKey = "";
             RenderLayeredWindow();
             _statsOverlay?.UpdateDockPosition(force: true);
             _statsOverlay?.CheckVisibilityAndRender();
+            _mediaOverlay?.UpdateDockPosition(force: true);
+            _mediaOverlay?.CheckVisibilityAndRender();
         }
     }
 
@@ -961,14 +950,6 @@ public class TaskbarBatteryOverlay : Form
     {
         if (disposing)
         {
-            _fullscreenCheckTimer.Stop();
-            _fullscreenCheckTimer.Dispose();
-
-            if (_hWinEventHook != IntPtr.Zero)
-            {
-                UnhookWinEvent(_hWinEventHook);
-                _hWinEventHook = IntPtr.Zero;
-            }
 
             _fontRegular?.Dispose();
             _fontGlyph?.Dispose();

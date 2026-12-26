@@ -41,6 +41,10 @@ public sealed record FlyoutCallbacks(
     Action ToggleBatteryController,
     Action ToggleBatteryOther,
     Action ToggleBatteryPreview,
+    Action ToggleMediaControls,
+    Action<StatsPosition> SetMediaDock,
+    Action ToggleMediaDurationBar,
+    Action ToggleMediaAutoHideIdle,
     Func<bool> IsStartupEnabled,
     Action ToggleStartup,
     Action ToggleAutoUpdate,
@@ -612,7 +616,10 @@ public sealed class FluentFlyoutForm : Form
         float yBatteryCard = yStatsCard + statsCardH + gap;
         float batteryCardH = cardPad + Sf(26) + Sf(8) + chipH * 2 + Sf(6) + cardPad;
 
-        float yFooterCard = yBatteryCard + batteryCardH + gap;
+        float yMediaCard = yBatteryCard + batteryCardH + gap;
+        float mediaCardH = cardPad + Sf(26) + Sf(8) + chipH + cardPad;
+
+        float yFooterCard = yMediaCard + mediaCardH + gap;
         float footerH = Sf(42);
         float totalH = yFooterCard + footerH + pad;
 
@@ -807,6 +814,22 @@ public sealed class FluentFlyoutForm : Form
         DrawChip(g, new RectangleF(pad + cardPad, by, chip3W, chipH), "Controller", "b_ctrl", _config.ShowBatteryController, accent, onAccent, pillInactive, pillHover, pillBorder, textPrimary, fSmall, sfCenter, _cb.ToggleBatteryController);
         DrawChip(g, new RectangleF(pad + cardPad + chip3W + chipGap, by, chip3W, chipH), "Other", "b_oth", _config.ShowBatteryOther, accent, onAccent, pillInactive, pillHover, pillBorder, textPrimary, fSmall, sfCenter, _cb.ToggleBatteryOther);
         DrawChip(g, new RectangleF(pad + cardPad + (chip3W + chipGap) * 2, by, chip3W, chipH), "Demo", "b_demo", _config.BatteryPreviewMode, accent, onAccent, pillInactive, pillHover, pillBorder, textPrimary, fSmall, sfCenter, _cb.ToggleBatteryPreview);
+
+        // --- Card 4: Music Player Controls ---
+        var mediaRect = new RectangleF(pad, yMediaCard, innerW, mediaCardH);
+        FillRoundRect(g, mediaRect, Sf(8), cardBg, cardBorder);
+        float my = yMediaCard + cardPad;
+
+        StatsPosition? mediaDock = (_config.MediaCustomX.HasValue && _config.MediaCustomY.HasValue) ? null : _config.MediaPosition;
+        DrawHeaderWithDockAndSwitch(g, pad + cardPad, my, contentW, "Media Controls", "med", _config.ShowMediaControls, mediaDock,
+            accent, onAccent, dark, pillInactive, pillHover, pillBorder, textPrimary, fBodyBold, fSmall, sfLeft, sfCenter,
+            _cb.ToggleMediaControls,
+            _cb.SetMediaDock);
+
+        my += Sf(26) + Sf(8);
+        float chip2W = (contentW - chipGap) / 2f;
+        DrawChip(g, new RectangleF(pad + cardPad, my, chip2W, chipH), "Duration Line", "med_bar", _config.MediaShowDurationBar, accent, onAccent, pillInactive, pillHover, pillBorder, textPrimary, fSmall, sfCenter, _cb.ToggleMediaDurationBar);
+        DrawChip(g, new RectangleF(pad + cardPad + chip2W + chipGap, my, chip2W, chipH), "Auto-Hide Idle", "med_hide", _config.MediaAutoHideIdle, accent, onAccent, pillInactive, pillHover, pillBorder, textPrimary, fSmall, sfCenter, _cb.ToggleMediaAutoHideIdle);
 
         // --- Footer Bar (Start with Windows + Auto Update + Updates + Exit) ---
         var footRect = new RectangleF(pad, yFooterCard, innerW, footerH);
